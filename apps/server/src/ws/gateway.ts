@@ -203,10 +203,18 @@ function buildAuthenticatedContext(
   connection: ClientConnection,
 ): AuthenticatedContext {
   return {
-    roomCode: connection.roomCode,
-    seat: connection.seat,
-    nickname: connection.nickname,
-    tokenHash: connection.tokenHash,
+    get roomCode() {
+      return connection.roomCode;
+    },
+    get seat() {
+      return connection.seat;
+    },
+    get nickname() {
+      return connection.nickname;
+    },
+    get tokenHash() {
+      return connection.tokenHash;
+    },
     connection,
     send: (msg: ServerMessage) => sendServerMessage(connection.socket, msg),
     sendError: (code: WsErrorCode, message: string, ref?: string) =>

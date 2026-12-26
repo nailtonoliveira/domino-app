@@ -171,6 +171,8 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
       scheduler,
       clock: () => scheduler.now(),
       connections,
+      onWsConnect: () => {},
+      onWsDisconnect: () => {},
       ...serverOptions,
     });
     appsToClose.push(app);

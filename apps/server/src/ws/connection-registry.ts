@@ -15,7 +15,7 @@ export interface WebSocketLike {
 /** Active authenticated client connection bound to a `(roomCode, seat)`. */
 export interface ClientConnection {
   readonly roomCode: RoomCode;
-  readonly seat: Seat;
+  seat: Seat;
   readonly tokenHash: string;
   readonly nickname: string;
   readonly socket: WebSocketLike;
@@ -83,6 +83,57 @@ export class ConnectionRegistry {
   /** Returns the active connection for `(roomCode, seat)`, if any. */
   getConnection(roomCode: RoomCode, seat: Seat): ClientConnection | undefined {
     return this.rooms.get(roomCode)?.get(seat);
+  }
+
+  /**
+   * Swaps seat registrations (and updates `conn.seat`) between `seatA` and `seatB` in `roomCode`.
+   * Handles both occupied-occupied swaps and moving a single connected seat to an empty seat.
+   */
+  swapSeats(roomCode: RoomCode, seatA: Seat, seatB: Seat): void {
+    if (seatA === seatB) {
+      return;
+    }
+
+    const roomMap = this.rooms.get(roomCode);
+    if (!roomMap) {
+      return;
+    }
+
+    const connA = roomMap.get(seatA);
+    const connB = roomMap.get(seatB);
+    roomMap.delete(seatA);
+    roomMap.delete(seatB);
+
+    if (connA) {
+      connA.seat = seatB;
+      roomMap.set(seatB, connA);
+    }
+    if (connB) {
+      connB.seat = seatA;
+      roomMap.set(seatA, connB);
+    }
+  }
+
+  /** Moves a single active connection from `fromSeat` to an unoccupied `toSeat`. */
+  moveSeat(roomCode: RoomCode, fromSeat: Seat, toSeat: Seat): boolean {
+    if (fromSeat === toSeat) {
+      return false;
+    }
+
+    const roomMap = this.rooms.get(roomCode);
+    if (!roomMap) {
+      return false;
+    }
+
+    const conn = roomMap.get(fromSeat);
+    if (!conn || roomMap.has(toSeat)) {
+      return false;
+    }
+
+    roomMap.delete(fromSeat);
+    conn.seat = toSeat;
+    roomMap.set(toSeat, conn);
+    return true;
   }
 
   /** Sends a `ServerMessage` to a specific seat in `roomCode` if its socket is open. */

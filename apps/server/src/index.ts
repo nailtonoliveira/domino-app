@@ -1,6 +1,13 @@
 export { buildApp, buildServer, LOG_REDACT_PATHS, type BuildAppOptions, type BuildServerOptions } from './app.js';
 export { loadConfig, VALID_LOG_LEVELS, type LogLevel, type ServerConfig } from './config.js';
+export {
+  CHAT_RATE_LIMIT,
+  ChatService,
+  sanitizeChatText,
+  type ChatServiceOptions,
+} from './domain/chat-service.js';
 export { AppError } from './domain/errors.js';
+export { LobbyService, type LobbyServiceOptions } from './domain/lobby-service.js';
 export { RoomService, type RoomServiceOptions } from './domain/room-service.js';
 export {
   registerHealthRoutes,

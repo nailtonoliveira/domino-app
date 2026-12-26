@@ -1,6 +1,8 @@
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type ServerConfig } from './config.js';
+import { ChatService } from './domain/chat-service.js';
+import { LobbyService } from './domain/lobby-service.js';
 import { RoomService } from './domain/room-service.js';
 import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.js';
 import { registerRoomRoutes } from './http/rooms.js';
@@ -8,7 +10,7 @@ import { registerSecurityHeaders } from './http/security.js';
 import { registerStaticRoutes } from './http/static.js';
 import { InMemoryRepository } from './infra/memory.js';
 import type { Clock } from './infra/rate-limiter.js';
-import type { Repository } from './infra/repository.js';
+import type { PlayerRecord, Repository, RoomRecord } from './infra/repository.js';
 import { RealScheduler, type Scheduler } from './infra/scheduler.js';
 import { ConnectionRegistry } from './ws/connection-registry.js';
 import {
@@ -45,6 +47,9 @@ export interface BuildServerOptions {
   clock?: Clock;
   scheduler?: Scheduler;
   roomService?: RoomService;
+  lobbyService?: LobbyService;
+  chatService?: ChatService;
+  onStartGame?: (room: RoomRecord, players: PlayerRecord[]) => Promise<void> | void;
   connections?: ConnectionRegistry;
   wsHandlers?: WsMessageHandlers;
   onWsConnect?: (ctx: AuthenticatedContext) => void | Promise<void>;
@@ -87,7 +92,38 @@ export async function buildServer(
   const repo = options.repo ?? new InMemoryRepository();
   const connections = options.connections ?? new ConnectionRegistry();
   const roomService = options.roomService ?? new RoomService({ repo, clock });
+  const chatService =
+    options.chatService ??
+    new ChatService({
+      repo,
+      connections,
+      clock,
+    });
+  const lobbyService =
+    options.lobbyService ??
+    new LobbyService({
+      repo,
+      connections,
+      scheduler,
+      config,
+      onStartGame: options.onStartGame,
+      onRoomDeleted: (roomCode) => {
+        chatService.cleanupRoom(roomCode);
+      },
+    });
   const wsMaxPayloadBytes = options.wsMaxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
+
+  const defaultWsHandlers: WsMessageHandlers = {
+    setConfig: (ctx, msg) => lobbyService.handleSetConfig(ctx, msg),
+    swapSeats: (ctx, msg) => lobbyService.handleSwapSeats(ctx, msg),
+    start: (ctx) => lobbyService.handleStart(ctx),
+    leave: (ctx) => lobbyService.handleLeave(ctx),
+    chat: (ctx, msg) => chatService.handleChat(ctx, msg),
+  };
+  const wsHandlers: WsMessageHandlers = {
+    ...defaultWsHandlers,
+    ...options.wsHandlers,
+  };
 
   const metrics: HealthMetricsProvider = options.metrics ?? {
     getRoomsCount: () => repo.countRooms(),
@@ -119,9 +155,9 @@ export async function buildServer(
     allowedOrigins: config.allowedOrigins,
     scheduler,
     clock,
-    handlers: options.wsHandlers,
-    onConnect: options.onWsConnect,
-    onDisconnect: options.onWsDisconnect,
+    handlers: wsHandlers,
+    onConnect: options.onWsConnect ?? ((ctx) => lobbyService.handleConnect(ctx)),
+    onDisconnect: options.onWsDisconnect ?? ((ctx) => lobbyService.handleDisconnect(ctx)),
     helloTimeoutMs: options.wsHelloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS,
     maxPayloadBytes: wsMaxPayloadBytes,
   });
