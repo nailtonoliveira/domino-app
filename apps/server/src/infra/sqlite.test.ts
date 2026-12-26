@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { RoomCode } from '@domino/protocol';
-import { DEFAULT_GAME_CONFIG, type GameState } from '@domino/rules';
+import {
+  createGameV2,
+  DEFAULT_GAME_CONFIG,
+  getPresetRuleSet,
+  type GameStateV2,
+} from '@domino/rules';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildServer } from '../app.js';
 import { loadConfig } from '../config.js';
@@ -21,29 +26,11 @@ runRepositoryContractTests(
   },
 );
 
-function makeTestGameState(seq = 1): GameState {
+function makeTestGameState(seq = 1): GameStateV2 {
+  const state = createGameV2([0, 1], 'individual', getPresetRuleSet('cinco-pontos-mvp'));
   return {
-    schemaVersion: 1,
+    ...state,
     seq,
-    phase: 'playing',
-    round: 1,
-    config: structuredClone(DEFAULT_GAME_CONFIG),
-    seatsPresent: [0, 1],
-    starterSeat: 0,
-    turnSeat: 0,
-    hands: {
-      0: ['6-6', '5-5'],
-      1: ['4-4', '3-3'],
-      2: [],
-      3: [],
-    },
-    boneyard: ['0-0'],
-    board: { chain: [], ends: null },
-    scores: [
-      { key: '0', label: 'P1', seats: [0], points: 0 },
-      { key: '1', label: 'P2', seats: [1], points: 0 },
-    ],
-    consecutivePasses: 0,
   };
 }
 

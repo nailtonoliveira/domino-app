@@ -240,6 +240,7 @@ describe('B9 Full End-to-End Server Lifecycle (SQLite + HTTP + WS)', () => {
       remoteAddress: '10.1.0.1',
       payload: {
         nickname: 'Alice',
+        modeId: 'cinco-pontos-mvp',
       },
     });
     expect(createRes.statusCode).toBe(201);
@@ -301,16 +302,17 @@ describe('B9 Full End-to-End Server Lifecycle (SQLite + HTTP + WS)', () => {
       v: PROTOCOL_VERSION,
       t: 'setConfig',
       config: {
-        targetPoints: 50,
-        drawEnabled: true,
+        options: { meta: '50', compra: true },
         teamMode: 'individual',
       },
     });
     for (const seat of [0, 1, 2, 3] as Seat[]) {
       const updatedRoom = RoomMessageSchema.parse(await clients[seat].nextMessageOfType('room'));
-      expect(updatedRoom.config.targetPoints).toBe(50);
-      expect(updatedRoom.config.drawEnabled).toBe(true);
-      expect(updatedRoom.config.handSize).toBe(5);
+      expect(updatedRoom.config.modeId).toBe('cinco-pontos-mvp');
+      expect(updatedRoom.config.modeVersion).toBe(1);
+      expect(updatedRoom.config.options).toEqual({ meta: '50', compra: true });
+      expect(updatedRoom.optionsSchema.map((o) => o.key)).toEqual(['compra', 'meta']);
+      expect(updatedRoom.rulesSummary).toContain('Meta da partida: 50 pontos.');
     }
 
     // Live chat smoke check during lobby
@@ -352,7 +354,7 @@ describe('B9 Full End-to-End Server Lifecycle (SQLite + HTTP + WS)', () => {
             v: PROTOCOL_VERSION,
             t: 'play',
             pieceId: move.pieceId,
-            side: move.sides[0]!,
+            arm: move.arms[0]!,
           });
         } else if (activeView.canDraw) {
           clients[seat].sendJson({ v: PROTOCOL_VERSION, t: 'draw' });
@@ -469,7 +471,8 @@ describe('B9 Full End-to-End Server Lifecycle (SQLite + HTTP + WS)', () => {
       const lobbyRoom = RoomMessageSchema.parse(await clients[seat].nextMessageOfType('room'));
       expect(lobbyRoom.status).toBe('lobby');
       expect(lobbyRoom.players).toHaveLength(4);
-      expect(lobbyRoom.config.targetPoints).toBe(50);
+      expect(lobbyRoom.config.options).toEqual({ meta: '50', compra: true });
+      expect(lobbyRoom.optionsSchema.map((o) => o.key)).toEqual(['compra', 'meta']);
     }
 
     expect(await repo.getGameSnapshot(created.roomCode)).toBeNull();

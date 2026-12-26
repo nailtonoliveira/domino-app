@@ -210,7 +210,11 @@ describe('B7 Reconnection, Pause, Grace Window, and Host Migration', () => {
       method: 'POST',
       url: '/api/rooms',
       remoteAddress: '10.0.0.1',
-      payload: { nickname: 'Alice', config: { targetPoints: 100, drawEnabled: true } },
+      payload: {
+        nickname: 'Alice',
+        modeId: 'cinco-pontos-mvp',
+        options: { meta: '100', compra: true },
+      },
     });
     const host = CreateRoomResponseSchema.parse(createRes.json());
 
@@ -289,7 +293,7 @@ describe('B7 Reconnection, Pause, Grace Window, and Host Migration', () => {
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId: playPiece,
-      side: 'left',
+      arm: 'left',
     });
     const pausedErr = WsErrorMessageSchema.parse(
       await clients[responderSeat].nextMessageOfType('error'),
@@ -337,7 +341,7 @@ describe('B7 Reconnection, Pause, Grace Window, and Host Migration', () => {
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId: move.pieceId,
-      side: move.sides[0]!,
+      arm: move.arms[0]!,
     });
     for (const seat of [0, 1, 2, 3] as Seat[]) {
       const nextGame = GameMessageSchema.parse(await clients[seat].nextMessageOfType('game'));

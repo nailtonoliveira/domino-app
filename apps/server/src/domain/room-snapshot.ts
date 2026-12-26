@@ -12,6 +12,7 @@ import {
   type WsErrorCode,
 } from '@domino/protocol';
 import {
+  applyOptions,
   DEFAULT_GAME_CONFIG,
   type AidsConfig,
   type GameConfig,
@@ -107,6 +108,36 @@ export async function findActivePublishedMode(
     return null;
   }
   return { mode, version };
+}
+
+/**
+ * Loads `modeName`, `optionsSchema`, and effective `rulesSummary` for a `RoomRecord`
+ * from its pinned `(modeId, modeVersion)` and applied `options`.
+ */
+export async function loadRoomModeContext(
+  modeRepository: ModeRepository,
+  room: RoomRecord,
+): Promise<RoomSnapshotModeContext | undefined> {
+  if (!room.modeId || room.modeVersion === null) {
+    return undefined;
+  }
+
+  const [version, mode] = await Promise.all([
+    modeRepository.getPublishedVersion(room.modeId, room.modeVersion),
+    modeRepository.getMode(room.modeId),
+  ]);
+  if (!version || version.status !== 'published') {
+    return undefined;
+  }
+
+  const applied = applyOptions(version.ruleSet, room.options ?? {});
+  const effectiveRuleSet = applied.ok ? applied.ruleSet : version.ruleSet;
+
+  return {
+    modeName: mode?.name ?? version.ruleSet.display.name ?? room.modeId,
+    optionsSchema: version.optionsSchema,
+    rulesSummary: buildEffectiveRulesSummary(version.rulesSummary, effectiveRuleSet),
+  };
 }
 
 /**

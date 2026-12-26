@@ -194,7 +194,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
       method: 'POST',
       url: '/api/rooms',
       remoteAddress: '10.0.0.1',
-      payload: { nickname: 'Alice' },
+      payload: { nickname: 'Alice', modeId: 'cinco-pontos-mvp' },
     });
     expect(createRes.statusCode).toBe(201);
     const host = CreateRoomResponseSchema.parse(createRes.json());
@@ -277,7 +277,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
       expect(registry.unregister('ABCDEF', 0, conn1)).toBe(false);
       expect(registry.getConnection('ABCDEF', 0)).toBe(conn2);
 
-      const pong: ServerMessage = { v: 1, t: 'pong', ts: 42 };
+      const pong: ServerMessage = { v: PROTOCOL_VERSION, t: 'pong', ts: 42 };
       expect(registry.sendTo('ABCDEF', 0, pong)).toBe(true);
       expect(send1).not.toHaveBeenCalled();
       expect(send2).toHaveBeenCalledWith(JSON.stringify(pong));
@@ -346,7 +346,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
     // Invalid token
     const badTokenClient = trackClient(createWsClient(`${wsBaseUrl}?room=${roomCode}`));
     await badTokenClient.waitOpen();
-    badTokenClient.sendJson({ v: 1, t: 'hello', token: 'definitely-not-a-valid-token' });
+    badTokenClient.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: 'definitely-not-a-valid-token' });
 
     const errMsg = WsErrorMessageSchema.parse(await badTokenClient.nextMessage());
     expect(errMsg.code).toBe('UNAUTHORIZED');
@@ -357,7 +357,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
     // Valid token for wrong room query
     const wrongRoomClient = trackClient(createWsClient(`${wsBaseUrl}?room=ZZZZZZ`));
     await wrongRoomClient.waitOpen();
-    wrongRoomClient.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    wrongRoomClient.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
 
     const wrongRoomErr = WsErrorMessageSchema.parse(await wrongRoomClient.nextMessage());
     expect(wrongRoomErr.code).toBe('UNAUTHORIZED');
@@ -392,7 +392,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
 
     const client = trackClient(createWsClient(`${wsBaseUrl}?room=${roomCode}`));
     await client.waitOpen();
-    client.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
     WelcomeMessageSchema.parse(await client.nextMessage());
 
     // Malformed JSON
@@ -401,14 +401,41 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
     expect(jsonErr.code).toBe('INVALID_MESSAGE');
 
     // Unknown extra field rejected by .strict()
-    client.sendJson({ v: 1, t: 'ping', ts: 1, extraField: 'nope' });
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'ping', ts: 1, extraField: 'nope' });
     const strictErr = WsErrorMessageSchema.parse(await client.nextMessage());
     expect(strictErr.code).toBe('INVALID_MESSAGE');
 
     // Connection remains alive and responds to valid ping
-    client.sendJson({ v: 1, t: 'ping', ts: 999 });
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'ping', ts: 999 });
     const pong = PongMessageSchema.parse(await client.nextMessage());
     expect(pong.ts).toBe(999);
+  });
+
+  it('rejects v: 1 messages with UNSUPPORTED_VERSION without closing socket while accepting v: 2', async () => {
+    const { app, wsBaseUrl } = await startTestServer();
+    const { roomCode, host } = await createRoomAndJoin(app);
+
+    const client = trackClient(createWsClient(`${wsBaseUrl}?room=${roomCode}`));
+    await client.waitOpen();
+
+    client.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    const helloV1Err = WsErrorMessageSchema.parse(await client.nextMessage());
+    expect(helloV1Err.v).toBe(PROTOCOL_VERSION);
+    expect(helloV1Err.code).toBe('UNSUPPORTED_VERSION');
+    expect(helloV1Err.ref).toBe('hello');
+
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
+    WelcomeMessageSchema.parse(await client.nextMessage());
+
+    client.sendJson({ v: 1, t: 'ping', ts: 123 });
+    const pingV1Err = WsErrorMessageSchema.parse(await client.nextMessage());
+    expect(pingV1Err.v).toBe(PROTOCOL_VERSION);
+    expect(pingV1Err.code).toBe('UNSUPPORTED_VERSION');
+    expect(pingV1Err.ref).toBe('ping');
+
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'ping', ts: 456 });
+    const pong = PongMessageSchema.parse(await client.nextMessage());
+    expect(pong.ts).toBe(456);
   });
 
   it('rate-limits >10 actions/sec without dropping, and closes with 1008 on >30 msgs/sec flood', async () => {
@@ -421,12 +448,12 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
 
     const client = trackClient(createWsClient(`${wsBaseUrl}?room=${roomCode}`));
     await client.waitOpen();
-    client.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
     WelcomeMessageSchema.parse(await client.nextMessage());
 
     // Action #1..10 succeed, #11..15 hit action rate limit (>10/sec) without closing
     for (let i = 0; i < 15; i += 1) {
-      client.sendJson({ v: 1, t: 'start' });
+      client.sendJson({ v: PROTOCOL_VERSION, t: 'start' });
     }
 
     const rateErrors: ServerMessage[] = [];
@@ -441,14 +468,14 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
     }
 
     // Connection is still open; ping still works
-    client.sendJson({ v: 1, t: 'ping', ts: 777 });
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'ping', ts: 777 });
     const pong = PongMessageSchema.parse(await client.nextMessage());
     expect(pong.ts).toBe(777);
 
     // Advance clock past 1s window and flood >30 messages within 1s
     scheduler.advanceBy(1100);
     for (let i = 0; i < 31; i += 1) {
-      client.sendJson({ v: 1, t: 'ping', ts: i });
+      client.sendJson({ v: PROTOCOL_VERSION, t: 'ping', ts: i });
     }
 
     const closeInfo = await client.waitClose();
@@ -466,12 +493,12 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
 
     const first = trackClient(createWsClient(`${wsBaseUrl}?room=${roomCode}`));
     await first.waitOpen();
-    first.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    first.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
     WelcomeMessageSchema.parse(await first.nextMessage());
 
     const second = trackClient(createWsClient(`${wsBaseUrl}?room=${roomCode}`));
     await second.waitOpen();
-    second.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    second.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
     WelcomeMessageSchema.parse(await second.nextMessage());
 
     const firstClose = await first.waitClose();
@@ -479,7 +506,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
     expect(firstClose.reason).toBe('REPLACED');
 
     // Replacement socket works and health still reports 1 connection
-    second.sendJson({ v: 1, t: 'ping', ts: 555 });
+    second.sendJson({ v: PROTOCOL_VERSION, t: 'ping', ts: 555 });
     expect(PongMessageSchema.parse(await second.nextMessage()).ts).toBe(555);
 
     const health = await app.inject({ method: 'GET', url: '/api/health' });
@@ -511,7 +538,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
       }),
     );
     await allowedByConfig.waitOpen();
-    allowedByConfig.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    allowedByConfig.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
     expect(WelcomeMessageSchema.parse(await allowedByConfig.nextMessage()).you.seat).toBe(0);
 
     const sameOrigin = trackClient(
@@ -520,7 +547,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
       }),
     );
     await sameOrigin.waitOpen();
-    sameOrigin.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    sameOrigin.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
     expect(WelcomeMessageSchema.parse(await sameOrigin.nextMessage()).you.seat).toBe(0);
   });
 
@@ -530,11 +557,11 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
 
     const client = trackClient(createWsClient(`${wsBaseUrl}?room=${roomCode}`));
     await client.waitOpen();
-    client.sendJson({ v: 1, t: 'hello', token: host.playerToken });
+    client.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: host.playerToken });
     WelcomeMessageSchema.parse(await client.nextMessage());
 
     const oversizedPayload = JSON.stringify({
-      v: 1,
+      v: PROTOCOL_VERSION,
       t: 'chat',
       text: 'x'.repeat(2100),
     });
@@ -546,7 +573,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
   });
 
   it('dispatches authenticated messages with seat derived strictly from token and surfaces WsActionError', async () => {
-    const received: Array<{ seat: number; nickname: string; pieceId: string; side: string }> = [];
+    const received: Array<{ seat: number; nickname: string; pieceId: string; arm: string }> = [];
     const { app, wsBaseUrl } = await startTestServer(
       {},
       {
@@ -556,13 +583,13 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
               seat: ctx.seat,
               nickname: ctx.nickname,
               pieceId: msg.pieceId,
-              side: msg.side,
+              arm: msg.arm,
             });
             ctx.send({
-              v: 1,
+              v: PROTOCOL_VERSION,
               t: 'event',
               seq: 1,
-              events: [{ type: 'played', seat: ctx.seat, pieceId: msg.pieceId, side: msg.side }],
+              events: [{ type: 'played', seat: ctx.seat, pieceId: msg.pieceId, arm: msg.arm }],
             });
           },
           draw: () => {
@@ -578,31 +605,31 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
     await guestClient.waitOpen();
 
     // Action before hello is rejected as UNAUTHORIZED
-    guestClient.sendJson({ v: 1, t: 'play', pieceId: '6-6', side: 'left' });
+    guestClient.sendJson({ v: PROTOCOL_VERSION, t: 'play', pieceId: '6-6', arm: 'left' });
     const unauthErr = WsErrorMessageSchema.parse(await guestClient.nextMessage());
     expect(unauthErr.code).toBe('UNAUTHORIZED');
 
     // Authenticate as guest (seat 1)
-    guestClient.sendJson({ v: 1, t: 'hello', token: guest.playerToken });
+    guestClient.sendJson({ v: PROTOCOL_VERSION, t: 'hello', token: guest.playerToken });
     const welcome = WelcomeMessageSchema.parse(await guestClient.nextMessage());
     expect(welcome.you).toEqual({ seat: 1, nickname: 'Bob', isHost: false });
 
     // Valid play dispatches with seat=1 from token
-    guestClient.sendJson({ v: 1, t: 'play', pieceId: '6-6', side: 'left' });
+    guestClient.sendJson({ v: PROTOCOL_VERSION, t: 'play', pieceId: '6-6', arm: 'left' });
     const eventMsg = await guestClient.nextMessage();
     expect(eventMsg.t).toBe('event');
     expect(received).toEqual([
-      { seat: 1, nickname: 'Bob', pieceId: '6-6', side: 'left' },
+      { seat: 1, nickname: 'Bob', pieceId: '6-6', arm: 'left' },
     ]);
 
     // Handler throwing WsActionError sends typed WS error without closing socket
-    guestClient.sendJson({ v: 1, t: 'draw' });
+    guestClient.sendJson({ v: PROTOCOL_VERSION, t: 'draw' });
     const drawErr = WsErrorMessageSchema.parse(await guestClient.nextMessage());
     expect(drawErr.code).toBe('CANNOT_DRAW');
     expect(drawErr.ref).toBe('draw');
 
     // Unhandled action returns clean error without crashing
-    guestClient.sendJson({ v: 1, t: 'pass' });
+    guestClient.sendJson({ v: PROTOCOL_VERSION, t: 'pass' });
     const passErr = WsErrorMessageSchema.parse(await guestClient.nextMessage());
     expect(passErr.code).toBe('INVALID_MESSAGE');
     expect(passErr.ref).toBe('pass');

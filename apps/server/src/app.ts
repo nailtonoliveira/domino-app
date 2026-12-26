@@ -126,6 +126,7 @@ export async function buildServer(
     options.gameSessionService ??
     new GameSessionService({
       repo,
+      modeRepository,
       connections,
       scheduler,
       config,

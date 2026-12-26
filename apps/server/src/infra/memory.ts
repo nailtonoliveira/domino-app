@@ -1,5 +1,5 @@
 import type { RoomCode } from '@domino/protocol';
-import type { GameState, Seat } from '@domino/rules';
+import type { Seat } from '@domino/rules';
 import type {
   AddPlayerAtomicResult,
   AddPlayerInput,
@@ -9,6 +9,7 @@ import type {
   PlayerRecord,
   Repository,
   RoomRecord,
+  StoredGameState,
   UpdatePlayerPatch,
   UpdateRoomPatch,
 } from './repository.js';
@@ -213,7 +214,11 @@ export class InMemoryRepository implements Repository {
     return this.playersByToken.delete(tokenHash);
   }
 
-  async saveGameSnapshot(roomCode: RoomCode, state: GameState, updatedAt: number): Promise<void> {
+  async saveGameSnapshot(
+    roomCode: RoomCode,
+    state: StoredGameState,
+    updatedAt: number,
+  ): Promise<void> {
     this.snapshots.set(roomCode, {
       roomCode,
       state: structuredClone(state),

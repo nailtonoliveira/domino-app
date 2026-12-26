@@ -1,31 +1,19 @@
 import type { RoomCode } from '@domino/protocol';
-import { DEFAULT_GAME_CONFIG, type GameState, type Seat } from '@domino/rules';
+import {
+  createGameV2,
+  DEFAULT_GAME_CONFIG,
+  getPresetRuleSet,
+  type GameStateV2,
+  type Seat,
+} from '@domino/rules';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Repository } from './repository.js';
 
-function makeDummyGameState(): GameState {
+function makeDummyGameState(seq = 1): GameStateV2 {
+  const state = createGameV2([0, 1], 'individual', getPresetRuleSet('cinco-pontos-mvp'));
   return {
-    schemaVersion: 1,
-    seq: 1,
-    phase: 'playing',
-    round: 1,
-    config: structuredClone(DEFAULT_GAME_CONFIG),
-    seatsPresent: [0, 1],
-    starterSeat: 0,
-    turnSeat: 0,
-    hands: {
-      0: ['6-6', '5-5'],
-      1: ['4-4', '3-3'],
-      2: [],
-      3: [],
-    },
-    boneyard: ['0-0'],
-    board: { chain: [], ends: null },
-    scores: [
-      { key: '0', label: 'P1', seats: [0], points: 0 },
-      { key: '1', label: 'P2', seats: [1], points: 0 },
-    ],
-    consecutivePasses: 0,
+    ...state,
+    seq,
   };
 }
 
@@ -296,16 +284,16 @@ export function runRepositoryContractTests(
 
       expect(await repo.getGameSnapshot(code)).toBeNull();
 
-      const state1 = makeDummyGameState();
+      const state1 = makeDummyGameState(1);
       await repo.saveGameSnapshot(code, state1, 1500);
       state1.seq = 999; // Caller mutation must not alter stored snapshot
 
       const loaded1 = await repo.getGameSnapshot(code);
       expect(loaded1?.state.seq).toBe(1);
+      expect(loaded1?.state.schemaVersion).toBe(2);
       expect(loaded1?.updatedAt).toBe(1500);
 
-      const state2 = makeDummyGameState();
-      state2.seq = 2;
+      const state2 = makeDummyGameState(2);
       await repo.saveGameSnapshot(code, state2, 1600);
 
       const loaded2 = await repo.getGameSnapshot(code);

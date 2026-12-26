@@ -18,6 +18,7 @@ import { buildServer, type BuildServerOptions } from './app.js';
 import { loadConfig } from './config.js';
 import { GameSessionService } from './domain/game-session.js';
 import { InMemoryRepository } from './infra/memory.js';
+import { InMemoryModeRepository } from './infra/mode-memory.js';
 import { FakeScheduler } from './infra/scheduler.js';
 import { ConnectionRegistry } from './ws/connection-registry.js';
 
@@ -221,7 +222,8 @@ describe('B6 GameSessionService', () => {
   async function create4PlayerGame(
     app: FastifyInstance,
     wsBaseUrl: string,
-    configPatch: Record<string, unknown> = { targetPoints: 50, drawEnabled: true },
+    options: Record<string, unknown> = { meta: '50', compra: true },
+    modeId = 'cinco-pontos-mvp',
   ) {
     const createRes = await app.inject({
       method: 'POST',
@@ -229,7 +231,8 @@ describe('B6 GameSessionService', () => {
       remoteAddress: '10.0.0.1',
       payload: {
         nickname: 'Alice',
-        config: configPatch,
+        modeId,
+        options,
       },
     });
     expect(createRes.statusCode).toBe(201);
@@ -277,8 +280,8 @@ describe('B6 GameSessionService', () => {
   it('plays a complete 4-player match to game_over without ever leaking hidden tiles, with strictly increasing seq and rematch', async () => {
     const { app, repo, scheduler, wsBaseUrl } = await startGameServer();
     const { roomCode, clients } = await create4PlayerGame(app, wsBaseUrl, {
-      targetPoints: 50,
-      drawEnabled: true,
+      meta: '50',
+      compra: true,
     });
 
     // Track actual hands & boneyard by seq from authoritative snapshots for leak verification
@@ -290,7 +293,16 @@ describe('B6 GameSessionService', () => {
     const recordSnapshot = async () => {
       const snap = await repo.getGameSnapshot(roomCode);
       expect(snap).not.toBeNull();
-      if (snap) {
+      if (snap && snap.state.schemaVersion === 2) {
+        const boardPieces = new Set<PieceId>();
+        if (snap.state.board.center) {
+          boardPieces.add(snap.state.board.center.pieceId);
+        }
+        for (const arm of ['left', 'right', 'up', 'down'] as const) {
+          for (const placed of snap.state.board.arms[arm]) {
+            boardPieces.add(placed.pieceId);
+          }
+        }
         snapshotsBySeq.set(snap.state.seq, {
           hands: {
             0: [...snap.state.hands[0]],
@@ -299,7 +311,7 @@ describe('B6 GameSessionService', () => {
             3: [...snap.state.hands[3]],
           },
           boneyard: [...snap.state.boneyard],
-          boardPieces: new Set(snap.state.board.chain.map((p) => p.pieceId)),
+          boardPieces,
         });
       }
     };
@@ -351,7 +363,7 @@ describe('B6 GameSessionService', () => {
             v: PROTOCOL_VERSION,
             t: 'play',
             pieceId: move.pieceId,
-            side: move.sides[0]!,
+            arm: move.arms[0]!,
           });
         } else if (activeView.canDraw) {
           sawDrawOrPass = true;
@@ -492,7 +504,7 @@ describe('B6 GameSessionService', () => {
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId: views[otherSeat].myHand[0]!,
-      side: 'left',
+      arm: 'left',
     });
     const turnErr = WsErrorMessageSchema.parse(
       await clients[otherSeat].nextMessageOfType('error'),
@@ -508,7 +520,7 @@ describe('B6 GameSessionService', () => {
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId: notOwnedPiece,
-      side: 'left',
+      arm: 'left',
     });
     const notInHandErr = WsErrorMessageSchema.parse(
       await clients[turnSeat].nextMessageOfType('error'),
@@ -521,19 +533,23 @@ describe('B6 GameSessionService', () => {
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId: legal.pieceId,
-      side: legal.sides[0]!,
+      arm: legal.arms[0]!,
     });
     const updated = GameMessageSchema.parse(await clients[turnSeat].nextMessageOfType('game'));
     expect(updated.seq).toBe(2);
-    expect(updated.board.chain).toHaveLength(1);
+    expect(updated.board.center).not.toBeNull();
   });
 
   it('restores active sessions across server restart from shared repository and resumes exact state and seq', async () => {
     const sharedRepo = new InMemoryRepository();
-    const { app: app1, wsBaseUrl: wsUrl1 } = await startGameServer({ repo: sharedRepo });
+    const sharedModeRepo = new InMemoryModeRepository();
+    const { app: app1, wsBaseUrl: wsUrl1 } = await startGameServer({
+      repo: sharedRepo,
+      modeRepository: sharedModeRepo,
+    });
     const { roomCode, tokens, clients: clients1 } = await create4PlayerGame(app1, wsUrl1, {
-      targetPoints: 100,
-      drawEnabled: true,
+      meta: '100',
+      compra: true,
     });
 
     clients1[0].sendJson({ v: PROTOCOL_VERSION, t: 'start' });
@@ -568,7 +584,7 @@ describe('B6 GameSessionService', () => {
           v: PROTOCOL_VERSION,
           t: 'play',
           pieceId: playable[0]!.pieceId,
-          side: playable[0]!.sides[0]!,
+          arm: playable[0]!.arms[0]!,
         });
       } else if (activeView.canDraw) {
         clients1[turnSeat].sendJson({ v: PROTOCOL_VERSION, t: 'draw' });
@@ -583,6 +599,7 @@ describe('B6 GameSessionService', () => {
 
     const savedBeforeRestart = await sharedRepo.getGameSnapshot(roomCode);
     expect(savedBeforeRestart?.state.seq).toBe(4);
+    expect(savedBeforeRestart?.state.schemaVersion).toBe(2);
 
     // Close all server-1 clients and shut down server 1 cleanly
     for (const seat of [0, 1, 2, 3] as Seat[]) {
@@ -598,6 +615,7 @@ describe('B6 GameSessionService', () => {
     const config2 = loadConfig({ DB_PATH: '', LOG_LEVEL: 'silent' });
     const sessionService2 = new GameSessionService({
       repo: sharedRepo,
+      modeRepository: sharedModeRepo,
       connections: connections2,
       scheduler: scheduler2,
       config: config2,
@@ -607,6 +625,7 @@ describe('B6 GameSessionService', () => {
 
     const { wsBaseUrl: wsUrl2 } = await startGameServer({
       repo: sharedRepo,
+      modeRepository: sharedModeRepo,
       scheduler: scheduler2,
       connections: connections2,
       gameSessionService: sessionService2,
@@ -625,7 +644,11 @@ describe('B6 GameSessionService', () => {
       restoredViews[seat] = GameMessageSchema.parse(await client.nextMessageOfType('game'));
       expect(restoredViews[seat].seq).toBe(4);
       expect(restoredViews[seat].myHand).toEqual(savedBeforeRestart!.state.hands[seat]);
-      expect(restoredViews[seat].board).toEqual(savedBeforeRestart!.state.board);
+      if (savedBeforeRestart?.state.schemaVersion === 2) {
+        expect(restoredViews[seat].board.center).toEqual(savedBeforeRestart.state.board.center);
+        expect(restoredViews[seat].board.arms).toEqual(savedBeforeRestart.state.board.arms);
+        expect(restoredViews[seat].board.spinner).toEqual(savedBeforeRestart.state.board.spinner);
+      }
       clients2[seat] = client;
     }
 
@@ -637,7 +660,7 @@ describe('B6 GameSessionService', () => {
         v: PROTOCOL_VERSION,
         t: 'play',
         pieceId: nextMove.pieceId,
-        side: nextMove.sides[0]!,
+        arm: nextMove.arms[0]!,
       });
     } else if (restoredViews[nextTurnSeat].canDraw) {
       clients2[nextTurnSeat].sendJson({ v: PROTOCOL_VERSION, t: 'draw' });

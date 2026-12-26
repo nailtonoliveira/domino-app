@@ -2,27 +2,32 @@ import {
   PROTOCOL_VERSION,
   WS_ERROR_CODES,
   type EventMessage,
+  type GameEvent,
   type GameMessage,
   type PlayMessage,
   type PresenceMessage,
   type RoomCode,
 } from '@domino/protocol';
 import {
-  applyAction,
-  createGame,
-  endGameByAbandon,
+  applyActionV2,
+  applyOptions,
+  createGameV2,
+  DEFAULT_AIDS_CONFIG,
+  endGameByAbandonV2,
+  getOpenEnds,
   mulberry32,
-  projectView,
-  startNextRound,
-  type Action,
-  type GameEvent,
-  type GameState,
-  type PieceId,
-  type PlayerView,
+  projectViewV2,
+  RuleSetSchema,
+  startNextRoundV2,
+  type ActionV2,
+  type AidsConfig,
+  type GameEventV2,
+  type GameStateV2,
   type Rng,
   type Seat,
 } from '@domino/rules';
 import type { ServerConfig } from '../config.js';
+import type { ModeRepository } from '../infra/mode-repository.js';
 import type { PlayerRecord, Repository, RoomRecord } from '../infra/repository.js';
 import type { Scheduler, TimerHandle } from '../infra/scheduler.js';
 import type { ConnectionRegistry } from '../ws/connection-registry.js';
@@ -30,12 +35,14 @@ import { WsActionError, type AuthenticatedContext } from '../ws/gateway.js';
 import {
   buildRoomSnapshot,
   closeConnectionCleanly,
+  loadRoomModeContext,
   pickNextHost,
 } from './room-snapshot.js';
 
 /** Configuration and dependencies for `GameSessionService`. */
 export interface GameSessionServiceOptions {
   repo: Repository;
+  modeRepository: ModeRepository;
   connections: ConnectionRegistry;
   scheduler: Scheduler;
   config: Pick<ServerConfig, 'reconnectGraceSeconds' | 'hostMigrateSeconds'>;
@@ -49,40 +56,184 @@ interface DisconnectTimerEntry {
 }
 
 interface ActiveSession {
-  state: GameState;
+  state: GameStateV2;
+  aids: AidsConfig;
   seq: number;
   paused: boolean;
   disconnectTimers: Map<Seat, DisconnectTimerEntry>;
   hostMigrateTimer?: TimerHandle;
 }
 
-function buildPlayerView(state: GameState, seat: Seat): PlayerView {
-  const view = projectView(state, seat);
-  if (state.phase === 'round-over' || state.phase === 'game-over') {
-    const finalHands = {} as Record<Seat, PieceId[]>;
-    for (const presentSeat of state.seatsPresent) {
-      finalHands[presentSeat] = [...state.hands[presentSeat]];
-    }
-    view.finalHands = finalHands;
-  }
-  return view;
+type SnapshotParseResult =
+  | { ok: true; state: GameStateV2 }
+  | { ok: false; code: typeof WS_ERROR_CODES.LEGACY_GAME_UNSUPPORTED; message: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function toGameMessage(state: GameState, seat: Seat): GameMessage {
+function isValidSeat(value: unknown): value is Seat {
+  return value === 0 || value === 1 || value === 2 || value === 3;
+}
+
+function isValidPlacedShape(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.pieceId === 'string' &&
+    typeof value.flipped === 'boolean'
+  );
+}
+
+function parseGameSnapshotState(raw: unknown): SnapshotParseResult {
+  const legacyError = (): SnapshotParseResult => ({
+    ok: false,
+    code: WS_ERROR_CODES.LEGACY_GAME_UNSUPPORTED,
+    message: 'Saved game snapshot uses an unsupported legacy format',
+  });
+
+  if (!isRecord(raw) || raw.schemaVersion !== 2) {
+    return legacyError();
+  }
+
+  if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) {
+    return legacyError();
+  }
+  if (raw.phase !== 'playing' && raw.phase !== 'round-over' && raw.phase !== 'game-over') {
+    return legacyError();
+  }
+  if (typeof raw.round !== 'number' || !Number.isInteger(raw.round) || raw.round < 1) {
+    return legacyError();
+  }
+  if (raw.teamMode !== 'individual' && raw.teamMode !== 'pairs') {
+    return legacyError();
+  }
+  if (!Array.isArray(raw.seatsPresent) || raw.seatsPresent.length === 0 || !raw.seatsPresent.every(isValidSeat)) {
+    return legacyError();
+  }
+  if (!isValidSeat(raw.starterSeat)) {
+    return legacyError();
+  }
+  if (raw.turnSeat !== null && !isValidSeat(raw.turnSeat)) {
+    return legacyError();
+  }
+  if (typeof raw.isResetRound !== 'boolean') {
+    return legacyError();
+  }
+
+  const parsedRuleSet = RuleSetSchema.safeParse(raw.ruleSet);
+  if (!parsedRuleSet.success) {
+    return legacyError();
+  }
+
+  if (!isRecord(raw.hands)) {
+    return legacyError();
+  }
+  for (const seat of [0, 1, 2, 3] as const) {
+    const hand = raw.hands[String(seat)];
+    if (!Array.isArray(hand) || !hand.every((piece) => typeof piece === 'string')) {
+      return legacyError();
+    }
+  }
+
+  if (!Array.isArray(raw.boneyard) || !raw.boneyard.every((piece) => typeof piece === 'string')) {
+    return legacyError();
+  }
+
+  if (!isRecord(raw.board) || 'chain' in raw.board || 'ends' in raw.board) {
+    return legacyError();
+  }
+  if (typeof raw.board.spinner !== 'boolean') {
+    return legacyError();
+  }
+  if (raw.board.center !== null && !isValidPlacedShape(raw.board.center)) {
+    return legacyError();
+  }
+  if (!isRecord(raw.board.arms)) {
+    return legacyError();
+  }
+  for (const arm of ['left', 'right', 'up', 'down'] as const) {
+    const armPieces = raw.board.arms[arm];
+    if (!Array.isArray(armPieces) || !armPieces.every(isValidPlacedShape)) {
+      return legacyError();
+    }
+  }
+
+  if (!Array.isArray(raw.scores)) {
+    return legacyError();
+  }
+  if (!isRecord(raw.passChain) || typeof raw.passChain.consecutivePasses !== 'number') {
+    return legacyError();
+  }
+  if (!isRecord(raw.roundBonusTotals)) {
+    return legacyError();
+  }
+
   return {
-    v: PROTOCOL_VERSION,
-    t: 'game',
-    ...buildPlayerView(state, seat),
+    ok: true,
+    state: structuredClone(raw as unknown as GameStateV2),
   };
 }
 
+function toGameMessage(state: GameStateV2, seat: Seat, aids: AidsConfig): GameMessage {
+  return {
+    v: PROTOCOL_VERSION,
+    t: 'game',
+    ...projectViewV2(state, seat, aids),
+  };
+}
+
+function toProtocolEvents(events: readonly GameEventV2[], state: GameStateV2): GameEvent[] {
+  return events.map((ev): GameEvent => {
+    switch (ev.type) {
+      case 'round-started':
+        return { type: 'round-started', round: ev.round, starterSeat: ev.starterSeat };
+      case 'played':
+        return { type: 'played', seat: ev.seat, pieceId: ev.pieceId, arm: ev.arm };
+      case 'drew':
+        return { type: 'drew', seat: ev.seat };
+      case 'passed':
+        return { type: 'passed', seat: ev.seat };
+      case 'scored': {
+        const openEnds = getOpenEnds(state.board, state.ruleSet.spinner).map((end) => end.value);
+        return {
+          type: 'scored',
+          seat: ev.seat,
+          team: ev.team,
+          points: ev.points,
+          ends: openEnds.length > 0 ? openEnds : [0],
+        };
+      }
+      case 'bonus':
+        return {
+          type: 'bonus',
+          seat: ev.seat,
+          team: ev.team,
+          kind: ev.kind,
+          points: ev.points,
+          ...(ev.note !== undefined ? { note: ev.note } : {}),
+        };
+      case 'round-ended':
+        return { type: 'round-ended', result: ev.result };
+      case 'game-ended':
+        return {
+          type: 'game-ended',
+          winners: ev.winners,
+          finalScores: ev.finalScores,
+          reason: ev.reason,
+        };
+    }
+  });
+}
+
 /**
- * Authoritative game session coordinator: wraps `@domino/rules`, persists snapshots,
- * broadcasts per-seat filtered `PlayerView`s and `GameEvent`s, restores sessions after
- * restarts, and handles mid-game disconnect grace windows, host migration, and abandonment.
+ * Authoritative v2 game session coordinator: wraps `@domino/rules` v2, persists snapshots
+ * with embedded effective `RuleSet`, broadcasts per-seat filtered `PlayerViewV2`s and v2
+ * `GameEvent`s, restores sessions after restarts (rejecting legacy v1 snapshots cleanly),
+ * and handles mid-game disconnect grace windows, host migration, and abandonment.
  */
 export class GameSessionService {
   private readonly repo: Repository;
+  private readonly modeRepository: ModeRepository;
   private readonly connections: ConnectionRegistry;
   private readonly scheduler: Scheduler;
   private readonly reconnectGraceMs: number;
@@ -91,10 +242,12 @@ export class GameSessionService {
   private readonly onRoomDeleted?: (roomCode: RoomCode) => Promise<void> | void;
 
   private readonly sessions = new Map<RoomCode, ActiveSession>();
+  private readonly legacyRooms = new Set<RoomCode>();
   private disposed = false;
 
   constructor(options: GameSessionServiceOptions) {
     this.repo = options.repo;
+    this.modeRepository = options.modeRepository;
     this.connections = options.connections;
     this.scheduler = options.scheduler;
     this.reconnectGraceMs = options.config.reconnectGraceSeconds * 1_000;
@@ -103,7 +256,7 @@ export class GameSessionService {
     this.onRoomDeleted = options.onRoomDeleted;
   }
 
-  /** Restores active (`playing` / `finished`) sessions from persisted repository snapshots. */
+  /** Restores active (`playing` / `finished`) v2 sessions from persisted repository snapshots. */
   async restoreSessions(): Promise<number> {
     if (this.disposed) {
       return 0;
@@ -125,6 +278,13 @@ export class GameSessionService {
         continue;
       }
 
+      const parsed = parseGameSnapshotState(snapshot.state);
+      if (!parsed.ok) {
+        this.legacyRooms.add(room.code);
+        continue;
+      }
+
+      this.legacyRooms.delete(room.code);
       const players = await this.repo.getPlayersByRoom(room.code);
       const now = this.scheduler.now();
       const disconnectedSeats: Seat[] = [];
@@ -144,12 +304,13 @@ export class GameSessionService {
 
       const paused =
         room.status === 'playing' &&
-        snapshot.state.phase !== 'game-over' &&
+        parsed.state.phase !== 'game-over' &&
         disconnectedSeats.length > 0;
 
       const session: ActiveSession = {
-        state: structuredClone(snapshot.state),
-        seq: snapshot.state.seq,
+        state: parsed.state,
+        aids: structuredClone(room.config.aids),
+        seq: parsed.state.seq,
         paused,
         disconnectTimers: new Map(),
       };
@@ -170,19 +331,49 @@ export class GameSessionService {
     return restored;
   }
 
-  /** Initializes a new game session when the host starts a match from the lobby. */
+  /** Initializes a new v2 game session from the room's pinned `(modeId, modeVersion)` and `options`. */
   async startGame(room: RoomRecord, players: readonly PlayerRecord[]): Promise<void> {
     const previous = this.sessions.get(room.code);
     if (previous) {
       this.clearSessionTimers(previous);
     }
+    this.legacyRooms.delete(room.code);
+
+    if (!room.modeId || room.modeVersion === null) {
+      throw new WsActionError(
+        WS_ERROR_CODES.MODE_NOT_FOUND,
+        'Room has no associated game mode',
+      );
+    }
+
+    const version = await this.modeRepository.getPublishedVersion(room.modeId, room.modeVersion);
+    if (!version || version.status !== 'published') {
+      throw new WsActionError(
+        WS_ERROR_CODES.MODE_NOT_FOUND,
+        `Game mode "${room.modeId}" version ${room.modeVersion} was not found`,
+      );
+    }
+
+    const applied = applyOptions(version.ruleSet, room.options ?? {});
+    if (!applied.ok) {
+      throw new WsActionError(
+        WS_ERROR_CODES.INVALID_OPTIONS,
+        applied.errors[0]?.message ?? 'Invalid room options',
+      );
+    }
 
     const seatsPresent = [...players].map((player) => player.seat).sort((a, b) => a - b);
-    const initialState = createGame(seatsPresent, room.config, this.createRng());
-    const state: GameState = {
+    const initialState = createGameV2(
+      seatsPresent,
+      room.config.teamMode,
+      applied.ruleSet,
+      this.createRng(),
+    );
+    const state: GameStateV2 = {
       ...initialState,
       seq: 1,
     };
+    const aids = structuredClone(room.config.aids);
 
     const disconnectedSeats = players
       .filter(
@@ -194,6 +385,7 @@ export class GameSessionService {
 
     const session: ActiveSession = {
       state,
+      aids,
       seq: state.seq,
       paused: disconnectedSeats.length > 0,
       disconnectTimers: new Map(),
@@ -207,10 +399,13 @@ export class GameSessionService {
     });
     await this.repo.saveGameSnapshot(room.code, state, now);
 
-    this.sendGameViews(room.code, state);
-    this.broadcastEvents(room.code, state.seq, [
-      { type: 'round-started', round: state.round, starterSeat: state.starterSeat },
-    ]);
+    this.sendGameViews(room.code, state, aids);
+    this.broadcastEvents(
+      room.code,
+      state.seq,
+      [{ type: 'round-started', round: state.round, starterSeat: state.starterSeat }],
+      state,
+    );
 
     for (const seat of disconnectedSeats) {
       const expiresAt = this.scheduleDisconnectTimer(room.code, session, seat);
@@ -228,13 +423,13 @@ export class GameSessionService {
     }
   }
 
-  /** Applies a `play` action for the authenticated sender seat. */
+  /** Applies a `play` action for the authenticated sender seat using v2 `{ pieceId, arm }`. */
   async handlePlay(ctx: AuthenticatedContext, msg: PlayMessage): Promise<void> {
     await this.applyPlayerAction(ctx, {
       type: 'play',
       seat: ctx.seat,
       pieceId: msg.pieceId,
-      side: msg.side,
+      arm: msg.arm,
     });
   }
 
@@ -278,7 +473,11 @@ export class GameSessionService {
       throw new WsActionError(WS_ERROR_CODES.WRONG_PHASE, 'Current round is not over');
     }
 
-    const transition = startNextRound(session.state, this.createRng());
+    const transition = startNextRoundV2(session.state, this.createRng());
+    if ('error' in transition) {
+      throw new WsActionError(transition.error.code, transition.error.message);
+    }
+
     const nextState = transition.state;
     const now = this.scheduler.now();
 
@@ -291,8 +490,8 @@ export class GameSessionService {
     });
     await this.repo.saveGameSnapshot(ctx.roomCode, nextState, now);
 
-    this.sendGameViews(ctx.roomCode, nextState);
-    this.broadcastEvents(ctx.roomCode, nextState.seq, transition.events);
+    this.sendGameViews(ctx.roomCode, nextState, session.aids);
+    this.broadcastEvents(ctx.roomCode, nextState.seq, transition.events, nextState);
   }
 
   /** Returns a finished room to `lobby` (host-only), keeping connected players and config. */
@@ -313,6 +512,7 @@ export class GameSessionService {
       this.clearSessionTimers(session);
       this.sessions.delete(ctx.roomCode);
     }
+    this.legacyRooms.delete(ctx.roomCode);
 
     await this.repo.deleteGameSnapshot(ctx.roomCode);
 
@@ -347,12 +547,24 @@ export class GameSessionService {
       return;
     }
 
-    const session = await this.ensureSession(ctx.roomCode);
+    let session: ActiveSession | null = null;
+    let legacyError: WsActionError | null = null;
+    try {
+      session = await this.ensureSession(ctx.roomCode);
+    } catch (err) {
+      if (err instanceof WsActionError && err.code === WS_ERROR_CODES.LEGACY_GAME_UNSUPPORTED) {
+        legacyError = err;
+      } else {
+        throw err;
+      }
+    }
+
     if (session) {
       this.clearDisconnectTimer(session, ctx.seat);
       if (ctx.seat === room.hostSeat) {
         this.clearHostMigrateTimer(session);
       }
+      session.aids = structuredClone(room.config.aids);
     }
 
     const now = this.scheduler.now();
@@ -380,7 +592,13 @@ export class GameSessionService {
     this.connections.broadcast(ctx.roomCode, presenceMsg);
 
     const refreshedRoom = (await this.repo.getRoom(ctx.roomCode)) ?? room;
-    ctx.send(buildRoomSnapshot(refreshedRoom, players));
+    const modeContext = await loadRoomModeContext(this.modeRepository, refreshedRoom);
+    ctx.send(buildRoomSnapshot(refreshedRoom, players, modeContext));
+
+    if (legacyError) {
+      ctx.sendError(legacyError.code, legacyError.message);
+      return;
+    }
 
     if (session) {
       for (const [otherSeat, entry] of session.disconnectTimers.entries()) {
@@ -394,7 +612,7 @@ export class GameSessionService {
           });
         }
       }
-      ctx.send(toGameMessage(session.state, ctx.seat));
+      ctx.send(toGameMessage(session.state, ctx.seat, session.aids));
     }
   }
 
@@ -419,7 +637,7 @@ export class GameSessionService {
       lastSeenAt: now,
     });
 
-    const session = await this.ensureSession(ctx.roomCode);
+    const session = await this.ensureSessionOrNullIfLegacy(ctx.roomCode);
     if (!session) {
       return;
     }
@@ -458,7 +676,7 @@ export class GameSessionService {
 
   /** Handles intentional `leave` during `playing` (triggers abandonment) or `finished`. */
   async handleLeavePlaying(ctx: AuthenticatedContext, room: RoomRecord): Promise<void> {
-    const session = await this.ensureSession(ctx.roomCode);
+    const session = await this.ensureSessionOrNullIfLegacy(ctx.roomCode);
     if (session) {
       this.clearDisconnectTimer(session, ctx.seat);
     }
@@ -509,6 +727,7 @@ export class GameSessionService {
 
   /** Cancels timers and drops in-memory state for `roomCode`. */
   cleanupRoom(roomCode: RoomCode): void {
+    this.legacyRooms.delete(roomCode);
     const session = this.sessions.get(roomCode);
     if (!session) {
       return;
@@ -524,13 +743,32 @@ export class GameSessionService {
       this.clearSessionTimers(session);
     }
     this.sessions.clear();
+    this.legacyRooms.clear();
   }
 
   private createRng(): Rng | undefined {
     return this.seedGenerator ? mulberry32(this.seedGenerator()) : undefined;
   }
 
+  private async ensureSessionOrNullIfLegacy(roomCode: RoomCode): Promise<ActiveSession | null> {
+    try {
+      return await this.ensureSession(roomCode);
+    } catch (err) {
+      if (err instanceof WsActionError && err.code === WS_ERROR_CODES.LEGACY_GAME_UNSUPPORTED) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   private async ensureSession(roomCode: RoomCode): Promise<ActiveSession | null> {
+    if (this.legacyRooms.has(roomCode)) {
+      throw new WsActionError(
+        WS_ERROR_CODES.LEGACY_GAME_UNSUPPORTED,
+        'Saved game snapshot uses an unsupported legacy format',
+      );
+    }
+
     const existing = this.sessions.get(roomCode);
     if (existing) {
       return existing;
@@ -541,23 +779,33 @@ export class GameSessionService {
       return null;
     }
 
-    const players = await this.repo.getPlayersByRoom(roomCode);
+    const parsed = parseGameSnapshotState(snapshot.state);
+    if (!parsed.ok) {
+      this.legacyRooms.add(roomCode);
+      throw new WsActionError(parsed.code, parsed.message);
+    }
+
+    const [room, players] = await Promise.all([
+      this.repo.getRoom(roomCode),
+      this.repo.getPlayersByRoom(roomCode),
+    ]);
     const anyDisconnected = players.some(
       (player) =>
         !player.connected && this.connections.getConnection(roomCode, player.seat) === undefined,
     );
 
     const session: ActiveSession = {
-      state: structuredClone(snapshot.state),
-      seq: snapshot.state.seq,
-      paused: snapshot.state.phase !== 'game-over' && anyDisconnected,
+      state: parsed.state,
+      aids: structuredClone(room?.config.aids ?? DEFAULT_AIDS_CONFIG),
+      seq: parsed.state.seq,
+      paused: parsed.state.phase !== 'game-over' && anyDisconnected,
       disconnectTimers: new Map(),
     };
     this.sessions.set(roomCode, session);
     return session;
   }
 
-  private async applyPlayerAction(ctx: AuthenticatedContext, action: Action): Promise<void> {
+  private async applyPlayerAction(ctx: AuthenticatedContext, action: ActionV2): Promise<void> {
     const room = await this.repo.getRoom(ctx.roomCode);
     if (!room) {
       throw new WsActionError(WS_ERROR_CODES.UNAUTHORIZED, 'Room not found');
@@ -578,7 +826,7 @@ export class GameSessionService {
       );
     }
 
-    const result = applyAction(session.state, action);
+    const result = applyActionV2(session.state, action);
     if ('error' in result) {
       throw new WsActionError(result.error.code, result.error.message);
     }
@@ -606,8 +854,8 @@ export class GameSessionService {
 
     await this.repo.saveGameSnapshot(ctx.roomCode, nextState, now);
 
-    this.sendGameViews(ctx.roomCode, nextState);
-    this.broadcastEvents(ctx.roomCode, nextState.seq, result.events);
+    this.sendGameViews(ctx.roomCode, nextState, session.aids);
+    this.broadcastEvents(ctx.roomCode, nextState.seq, result.events, nextState);
 
     if (nextState.phase === 'game-over') {
       await this.broadcastRoom(ctx.roomCode);
@@ -619,7 +867,7 @@ export class GameSessionService {
     session: ActiveSession,
     abandonedSeat: Seat,
   ): Promise<void> {
-    const transition = endGameByAbandon(session.state, abandonedSeat);
+    const transition = endGameByAbandonV2(session.state, abandonedSeat);
     const nextState = transition.state;
     const now = this.scheduler.now();
 
@@ -645,18 +893,23 @@ export class GameSessionService {
     });
     await this.repo.saveGameSnapshot(room.code, nextState, now);
 
-    this.sendGameViews(room.code, nextState);
-    this.broadcastEvents(room.code, nextState.seq, transition.events);
+    this.sendGameViews(room.code, nextState, session.aids);
+    this.broadcastEvents(room.code, nextState.seq, transition.events, nextState);
     await this.broadcastRoom(room.code);
   }
 
-  private sendGameViews(roomCode: RoomCode, state: GameState): void {
+  private sendGameViews(roomCode: RoomCode, state: GameStateV2, aids: AidsConfig): void {
     for (const seat of state.seatsPresent) {
-      this.connections.sendTo(roomCode, seat, toGameMessage(state, seat));
+      this.connections.sendTo(roomCode, seat, toGameMessage(state, seat, aids));
     }
   }
 
-  private broadcastEvents(roomCode: RoomCode, seq: number, events: readonly GameEvent[]): void {
+  private broadcastEvents(
+    roomCode: RoomCode,
+    seq: number,
+    events: readonly GameEventV2[],
+    state: GameStateV2,
+  ): void {
     if (events.length === 0) {
       return;
     }
@@ -664,7 +917,7 @@ export class GameSessionService {
       v: PROTOCOL_VERSION,
       t: 'event',
       seq,
-      events: [...events],
+      events: toProtocolEvents(events, state),
     };
     this.connections.broadcast(roomCode, eventMsg);
   }
@@ -674,8 +927,11 @@ export class GameSessionService {
     if (!room) {
       return 0;
     }
-    const players = await this.repo.getPlayersByRoom(roomCode);
-    return this.connections.broadcast(roomCode, buildRoomSnapshot(room, players));
+    const [players, modeContext] = await Promise.all([
+      this.repo.getPlayersByRoom(roomCode),
+      loadRoomModeContext(this.modeRepository, room),
+    ]);
+    return this.connections.broadcast(roomCode, buildRoomSnapshot(room, players, modeContext));
   }
 
   private scheduleDisconnectTimer(
