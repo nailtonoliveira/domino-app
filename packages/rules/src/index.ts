@@ -1,6 +1,5 @@
 import type {
   Action,
-  AidsConfig,
   ApplyActionResult,
   BoardState,
   GameConfig,
@@ -9,7 +8,6 @@ import type {
   PieceId,
   PlayerView,
   Rng,
-  RuleError,
   Seat,
   StateTransition,
   SuggestedMove,
@@ -18,50 +16,26 @@ import type {
 export const RULES_VERSION = 1 as const;
 
 export * from './types.js';
-
-export const DEFAULT_AIDS_CONFIG: AidsConfig = {
-  highlightPlayable: true,
-  turnAlert: true,
-  showEnds: true,
-  showBoneyardCount: true,
-  showHandCounts: true,
-  scoringHint: false,
-  remainingCount: false,
-  suggestBestMove: false,
-};
-
-export const PRESET_INDIVIDUAL: GameConfig = {
-  schemaVersion: 1,
-  modeId: 'cinco-pontos',
-  teamMode: 'individual',
-  targetPoints: 100,
-  handSize: 7,
-  drawEnabled: false,
-  firstRoundStarter: 'highest-double',
-  nextRoundStarter: 'last-round-winner',
-  turnTimerSeconds: null,
-  spinner: false,
-  aids: { ...DEFAULT_AIDS_CONFIG },
-};
-
-export const PRESET_PAIRS: GameConfig = {
-  ...PRESET_INDIVIDUAL,
-  teamMode: 'pairs',
-  aids: { ...DEFAULT_AIDS_CONFIG },
-};
-
-export const PRESET_INDIVIDUAL_COM_COMPRA: GameConfig = {
-  ...PRESET_INDIVIDUAL,
-  drawEnabled: true,
-  handSize: 5,
-  aids: { ...DEFAULT_AIDS_CONFIG },
-};
-
-export const DEFAULT_GAME_CONFIG: GameConfig = PRESET_INDIVIDUAL;
-
-export function validateConfig(_config: GameConfig, _playerCount: number): RuleError[] {
-  throw new Error('not implemented');
-}
+export {
+  ALL_PIECES,
+  createDeck,
+  isDouble,
+  mulberry32,
+  parsePiece,
+  pieceId,
+  pips,
+  shuffle,
+} from './pieces.js';
+export {
+  DEFAULT_AIDS_CONFIG,
+  DEFAULT_GAME_CONFIG,
+  PRESET_INDIVIDUAL,
+  PRESET_INDIVIDUAL_COM_COMPRA,
+  PRESET_PAIRS,
+  TARGET_POINTS_OPTIONS,
+  deriveHandSize,
+  validateConfig,
+} from './config.js';
 
 export function createGame(
   _seatsPresent: Seat[],

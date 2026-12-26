@@ -154,7 +154,7 @@ describe('@domino/rules (A0 frozen contract)', () => {
       consecutivePasses: 0,
     };
 
-    expect(() => validateConfig(PRESET_INDIVIDUAL, 2)).toThrow('not implemented');
+    expect(validateConfig(PRESET_INDIVIDUAL, 2)).toEqual([]);
     expect(() => createGame([0, 1], PRESET_INDIVIDUAL)).toThrow('not implemented');
     expect(() => applyAction(stubState, { type: 'pass', seat: 0 })).toThrow('not implemented');
     expect(() => startNextRound(stubState)).toThrow('not implemented');
