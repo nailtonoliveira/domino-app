@@ -1,26 +1,36 @@
 import {
-  GameConfigSchema,
   WS_ERROR_CODES,
+  type ModeId,
   type RoomCode,
   type RoomMessage,
+  type RoomOptionValues,
   type SetConfigMessage,
   type SwapSeatsMessage,
 } from '@domino/protocol';
-import { deriveHandSize, validateConfig, type GameConfig } from '@domino/rules';
+import { applyOptions, type AidsConfig, type RuleSet } from '@domino/rules';
 import type { ServerConfig } from '../config.js';
+import type { ModeRepository } from '../infra/mode-repository.js';
 import type { PlayerRecord, Repository, RoomRecord } from '../infra/repository.js';
 import type { Scheduler, TimerHandle } from '../infra/scheduler.js';
 import type { ConnectionRegistry } from '../ws/connection-registry.js';
 import { WsActionError, type AuthenticatedContext } from '../ws/gateway.js';
 import {
+  buildEffectiveRulesSummary,
   buildRoomSnapshot,
   closeConnectionCleanly,
+  deriveLegacyGameConfig,
+  extractDefaultOptions,
+  findActivePublishedMode,
+  mergeRoomOptions,
   pickNextHost,
+  validateRoomStartRules,
+  type RoomSnapshotModeContext,
 } from './room-snapshot.js';
 
 /** Configuration and hooks for `LobbyService`. */
 export interface LobbyServiceOptions {
   repo: Repository;
+  modeRepository: ModeRepository;
   connections: ConnectionRegistry;
   scheduler: Scheduler;
   config: Pick<ServerConfig, 'reconnectGraceSeconds' | 'hostMigrateSeconds'>;
@@ -29,38 +39,13 @@ export interface LobbyServiceOptions {
   onPlayingLeave?: (ctx: AuthenticatedContext, room: RoomRecord) => Promise<void> | void;
 }
 
-function mergeUpdatedConfig(current: GameConfig, patch: SetConfigMessage['config']): GameConfig {
-  const drawEnabled = patch.drawEnabled ?? current.drawEnabled;
-  const handSize =
-    patch.handSize ??
-    (patch.drawEnabled !== undefined && patch.drawEnabled !== current.drawEnabled
-      ? deriveHandSize(drawEnabled)
-      : current.handSize);
-
-  const merged: GameConfig = {
-    ...current,
-    ...patch,
-    drawEnabled,
-    handSize,
-    aids: {
-      ...current.aids,
-      ...patch.aids,
-    },
-  };
-
-  const parsed = GameConfigSchema.safeParse(merged);
-  if (!parsed.success) {
-    throw new WsActionError(WS_ERROR_CODES.INVALID_MESSAGE, 'Invalid room configuration');
-  }
-  return parsed.data;
-}
-
 /**
  * Manages lobby room snapshots, configuration, seat swaps, host migration,
  * intentional leave, absent-player lobby eviction, and game start transitions.
  */
 export class LobbyService {
   private readonly repo: Repository;
+  private readonly modeRepository: ModeRepository;
   private readonly connections: ConnectionRegistry;
   private readonly scheduler: Scheduler;
   private readonly hostMigrateMs: number;
@@ -77,6 +62,7 @@ export class LobbyService {
 
   constructor(options: LobbyServiceOptions) {
     this.repo = options.repo;
+    this.modeRepository = options.modeRepository;
     this.connections = options.connections;
     this.scheduler = options.scheduler;
     this.hostMigrateMs = options.config.hostMigrateSeconds * 1_000;
@@ -86,9 +72,13 @@ export class LobbyService {
     this.onPlayingLeave = options.onPlayingLeave;
   }
 
-  /** Builds a public `RoomMessage` snapshot sorted by seat without any secrets. */
-  toRoomSnapshot(room: RoomRecord, players: readonly PlayerRecord[]): RoomMessage {
-    return buildRoomSnapshot(room, players);
+  /** Builds a public v2 `RoomMessage` snapshot sorted by seat without any secrets, RuleSet, or binds. */
+  toRoomSnapshot(
+    room: RoomRecord,
+    players: readonly PlayerRecord[],
+    modeContext?: RoomSnapshotModeContext,
+  ): RoomMessage {
+    return buildRoomSnapshot(room, players, modeContext);
   }
 
   /** Broadcasts the current `room` snapshot to all connected players in `roomCode`. */
@@ -97,8 +87,11 @@ export class LobbyService {
     if (!room) {
       return 0;
     }
-    const players = await this.repo.getPlayersByRoom(roomCode);
-    const snapshot = this.toRoomSnapshot(room, players);
+    const [players, modeContext] = await Promise.all([
+      this.repo.getPlayersByRoom(roomCode),
+      this.loadRoomModeContext(room),
+    ]);
+    const snapshot = this.toRoomSnapshot(room, players, modeContext);
     return this.connections.broadcast(roomCode, snapshot);
   }
 
@@ -166,10 +159,96 @@ export class LobbyService {
   /** Updates room configuration (host-only, lobby-only) and broadcasts `room`. */
   async handleSetConfig(ctx: AuthenticatedContext, msg: SetConfigMessage): Promise<void> {
     const room = await this.requireLobbyHost(ctx, 'Configuration can only be changed in the lobby');
-    const nextConfig = mergeUpdatedConfig(room.config, msg.config);
+
+    const requestedModeId = msg.config.modeId;
+    const modeChanged = requestedModeId !== undefined && requestedModeId !== room.modeId;
+
+    let nextModeId: ModeId;
+    let nextModeVersion: number;
+    let candidateOptions: RoomOptionValues;
+    let effectiveRuleSet: RuleSet;
+
+    if (modeChanged) {
+      const activeMode = await findActivePublishedMode(this.modeRepository, requestedModeId);
+      if (!activeMode) {
+        throw new WsActionError(
+          WS_ERROR_CODES.MODE_NOT_FOUND,
+          `Game mode "${requestedModeId}" was not found`,
+        );
+      }
+
+      nextModeId = activeMode.mode.id;
+      nextModeVersion = activeMode.version.version;
+      candidateOptions = mergeRoomOptions(
+        extractDefaultOptions(activeMode.version.ruleSet),
+        msg.config.options,
+      );
+
+      const applied = applyOptions(activeMode.version.ruleSet, candidateOptions);
+      if (!applied.ok) {
+        throw new WsActionError(
+          WS_ERROR_CODES.INVALID_OPTIONS,
+          applied.errors[0]?.message ?? 'Invalid room options',
+        );
+      }
+      effectiveRuleSet = applied.ruleSet;
+    } else {
+      if (!room.modeId || room.modeVersion === null) {
+        throw new WsActionError(
+          WS_ERROR_CODES.MODE_NOT_FOUND,
+          'Room has no associated game mode',
+        );
+      }
+
+      const pinned = await this.modeRepository.getPublishedVersion(room.modeId, room.modeVersion);
+      if (!pinned || pinned.status !== 'published') {
+        throw new WsActionError(
+          WS_ERROR_CODES.MODE_NOT_FOUND,
+          `Game mode "${room.modeId}" version ${room.modeVersion} was not found`,
+        );
+      }
+
+      nextModeId = room.modeId;
+      nextModeVersion = room.modeVersion;
+      const baseOptions = mergeRoomOptions(
+        extractDefaultOptions(pinned.ruleSet),
+        room.options ?? undefined,
+      );
+      candidateOptions = mergeRoomOptions(baseOptions, msg.config.options);
+
+      const applied = applyOptions(pinned.ruleSet, candidateOptions);
+      if (!applied.ok) {
+        throw new WsActionError(
+          WS_ERROR_CODES.INVALID_OPTIONS,
+          applied.errors[0]?.message ?? 'Invalid room options',
+        );
+      }
+      effectiveRuleSet = applied.ruleSet;
+    }
+
+    let nextTeamMode = msg.config.teamMode ?? room.config.teamMode;
+    if (msg.config.teamMode !== undefined) {
+      if (!effectiveRuleSet.players.teamModes.includes(msg.config.teamMode)) {
+        throw new WsActionError(
+          WS_ERROR_CODES.INVALID_OPTIONS,
+          `Team mode "${msg.config.teamMode}" is not supported by mode "${nextModeId}"`,
+        );
+      }
+    } else if (modeChanged && !effectiveRuleSet.players.teamModes.includes(nextTeamMode)) {
+      nextTeamMode = effectiveRuleSet.players.teamModes[0]!;
+    }
+
+    const nextAids: AidsConfig = {
+      ...room.config.aids,
+      ...(msg.config.aids ?? {}),
+    };
+    const nextConfig = deriveLegacyGameConfig(effectiveRuleSet, nextTeamMode, nextAids);
 
     const now = this.scheduler.now();
     await this.repo.updateRoom(ctx.roomCode, {
+      modeId: nextModeId,
+      modeVersion: nextModeVersion,
+      options: candidateOptions,
       config: nextConfig,
       updatedAt: now,
       lastActivityAt: now,
@@ -275,10 +354,36 @@ export class LobbyService {
     const room = await this.requireLobbyHost(ctx, 'Game has already started');
     const players = await this.repo.getPlayersByRoom(ctx.roomCode);
 
-    const errors = validateConfig(room.config, players.length);
-    if (errors.length > 0) {
-      const first = errors[0]!;
-      throw new WsActionError(first.code, first.message);
+    if (!room.modeId || room.modeVersion === null) {
+      throw new WsActionError(
+        WS_ERROR_CODES.MODE_NOT_FOUND,
+        'Room has no associated game mode',
+      );
+    }
+
+    const pinned = await this.modeRepository.getPublishedVersion(room.modeId, room.modeVersion);
+    if (!pinned || pinned.status !== 'published') {
+      throw new WsActionError(
+        WS_ERROR_CODES.MODE_NOT_FOUND,
+        `Game mode "${room.modeId}" version ${room.modeVersion} was not found`,
+      );
+    }
+
+    const applied = applyOptions(pinned.ruleSet, room.options ?? {});
+    if (!applied.ok) {
+      throw new WsActionError(
+        WS_ERROR_CODES.INVALID_OPTIONS,
+        applied.errors[0]?.message ?? 'Invalid room options',
+      );
+    }
+
+    const startError = validateRoomStartRules(
+      applied.ruleSet,
+      room.config.teamMode,
+      players.length,
+    );
+    if (startError) {
+      throw new WsActionError(startError.code, startError.message);
     }
 
     this.cancelRoomTimers(ctx.roomCode);
@@ -292,6 +397,29 @@ export class LobbyService {
 
     await this.broadcastRoom(ctx.roomCode);
     await this.onStartGame?.(updatedRoom ?? room, players);
+  }
+
+  private async loadRoomModeContext(room: RoomRecord): Promise<RoomSnapshotModeContext | undefined> {
+    if (!room.modeId || room.modeVersion === null) {
+      return undefined;
+    }
+
+    const [version, mode] = await Promise.all([
+      this.modeRepository.getPublishedVersion(room.modeId, room.modeVersion),
+      this.modeRepository.getMode(room.modeId),
+    ]);
+    if (!version || version.status !== 'published') {
+      return undefined;
+    }
+
+    const applied = applyOptions(version.ruleSet, room.options ?? {});
+    const effectiveRuleSet = applied.ok ? applied.ruleSet : version.ruleSet;
+
+    return {
+      modeName: mode?.name ?? version.ruleSet.display.name ?? room.modeId,
+      optionsSchema: version.optionsSchema,
+      rulesSummary: buildEffectiveRulesSummary(version.rulesSummary, effectiveRuleSet),
+    };
   }
 
   /** Cancels all pending lobby timers for `roomCode`. */

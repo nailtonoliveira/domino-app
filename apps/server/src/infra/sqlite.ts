@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLRow, type StatementSync } from 'node:sqlite';
-import type { RoomCode, RoomStatus } from '@domino/protocol';
+import type { ModeId, RoomCode, RoomOptionValues, RoomStatus } from '@domino/protocol';
 import type { GameConfig, GameState, Seat } from '@domino/rules';
 import { RoomCodeExistsError } from './memory.js';
 import type {
@@ -172,6 +172,12 @@ function toRoomRecord(row: SQLRow): RoomRecord {
     status: String(row.status) as RoomStatus,
     hostSeat: Number(row.host_seat) as Seat,
     passwordHash: row.password_hash === null ? null : String(row.password_hash),
+    modeId: row.mode_id === null ? null : (String(row.mode_id) as ModeId),
+    modeVersion: row.mode_version === null ? null : Number(row.mode_version),
+    options:
+      row.options_json === null
+        ? null
+        : (JSON.parse(String(row.options_json)) as RoomOptionValues),
     config: JSON.parse(String(row.config_json)) as GameConfig,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -249,21 +255,21 @@ export class SqliteRepository implements Repository {
     this.runMigrations();
 
     this.insertRoomStmt = this.db.prepare(
-      `INSERT INTO rooms (code, status, host_seat, password_hash, config_json, created_at, updated_at, last_activity_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO rooms (code, status, host_seat, password_hash, mode_id, mode_version, options_json, config_json, created_at, updated_at, last_activity_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.selectRoomStmt = this.db.prepare(
-      `SELECT code, status, host_seat, password_hash, config_json, created_at, updated_at, last_activity_at
+      `SELECT code, status, host_seat, password_hash, mode_id, mode_version, options_json, config_json, created_at, updated_at, last_activity_at
        FROM rooms WHERE code = ?`,
     );
     this.updateRoomStmt = this.db.prepare(
       `UPDATE rooms
-       SET status = ?, host_seat = ?, password_hash = ?, config_json = ?, updated_at = ?, last_activity_at = ?
+       SET status = ?, host_seat = ?, password_hash = ?, mode_id = ?, mode_version = ?, options_json = ?, config_json = ?, updated_at = ?, last_activity_at = ?
        WHERE code = ?`,
     );
     this.deleteRoomStmt = this.db.prepare(`DELETE FROM rooms WHERE code = ?`);
     this.listRoomsStmt = this.db.prepare(
-      `SELECT code, status, host_seat, password_hash, config_json, created_at, updated_at, last_activity_at
+      `SELECT code, status, host_seat, password_hash, mode_id, mode_version, options_json, config_json, created_at, updated_at, last_activity_at
        FROM rooms ORDER BY created_at ASC, code ASC`,
     );
     this.countRoomsStmt = this.db.prepare(`SELECT COUNT(*) AS count FROM rooms`);
@@ -330,6 +336,13 @@ export class SqliteRepository implements Repository {
   }
 
   async createRoom(input: CreateRoomInput): Promise<RoomRecord> {
+    const modeId = input.modeId ?? null;
+    const modeVersion = input.modeVersion ?? null;
+    const optionsCopy =
+      input.options !== undefined && input.options !== null
+        ? structuredClone(input.options)
+        : null;
+    const optionsJson = optionsCopy === null ? null : JSON.stringify(optionsCopy);
     const configCopy = structuredClone(input.config);
     const configJson = JSON.stringify(configCopy);
 
@@ -339,6 +352,9 @@ export class SqliteRepository implements Repository {
         input.status,
         input.hostSeat,
         input.passwordHash,
+        modeId,
+        modeVersion,
+        optionsJson,
         configJson,
         input.now,
         input.now,
@@ -356,6 +372,9 @@ export class SqliteRepository implements Repository {
       status: input.status,
       hostSeat: input.hostSeat,
       passwordHash: input.passwordHash,
+      modeId,
+      modeVersion,
+      options: optionsCopy,
       config: configCopy,
       createdAt: input.now,
       updatedAt: input.now,
@@ -380,6 +399,16 @@ export class SqliteRepository implements Repository {
       const nextHostSeat = patch.hostSeat ?? existing.hostSeat;
       const nextPasswordHash =
         patch.passwordHash !== undefined ? patch.passwordHash : existing.passwordHash;
+      const nextModeId = patch.modeId !== undefined ? patch.modeId : existing.modeId;
+      const nextModeVersion =
+        patch.modeVersion !== undefined ? patch.modeVersion : existing.modeVersion;
+      const nextOptions =
+        patch.options !== undefined
+          ? patch.options === null
+            ? null
+            : structuredClone(patch.options)
+          : existing.options;
+      const nextOptionsJson = nextOptions === null ? null : JSON.stringify(nextOptions);
       const nextConfig =
         patch.config !== undefined ? structuredClone(patch.config) : existing.config;
       const nextUpdatedAt = patch.updatedAt;
@@ -389,6 +418,9 @@ export class SqliteRepository implements Repository {
         nextStatus,
         nextHostSeat,
         nextPasswordHash,
+        nextModeId,
+        nextModeVersion,
+        nextOptionsJson,
         JSON.stringify(nextConfig),
         nextUpdatedAt,
         nextLastActivityAt,
@@ -400,6 +432,9 @@ export class SqliteRepository implements Repository {
         status: nextStatus,
         hostSeat: nextHostSeat,
         passwordHash: nextPasswordHash,
+        modeId: nextModeId,
+        modeVersion: nextModeVersion,
+        options: nextOptions,
         config: nextConfig,
         createdAt: existing.createdAt,
         updatedAt: nextUpdatedAt,

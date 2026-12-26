@@ -5,18 +5,105 @@ import {
   RoomMessageSchema,
   WelcomeMessageSchema,
   WsErrorMessageSchema,
+  type ModeId,
   type RoomMessage,
+  type RoomOptionValues,
   type ServerMessage,
+  type SimulationReport,
+  type TeamMode,
 } from '@domino/protocol';
+import { getPresetRuleSet } from '@domino/rules';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { buildServer, type BuildServerOptions } from './app.js';
 import { loadConfig } from './config.js';
 import { InMemoryRepository } from './infra/memory.js';
+import { InMemoryModeRepository } from './infra/mode-memory.js';
+import { computeRuleSetHash, type ModeRepository } from './infra/mode-repository.js';
 import { FakeScheduler } from './infra/scheduler.js';
 import { ConnectionRegistry } from './ws/connection-registry.js';
 import { WS_CLOSE_CODES } from './ws/gateway.js';
+
+const FORBIDDEN_SNAPSHOT_KEYS = [
+  'ruleSet',
+  'ruleset',
+  'binds',
+  'spinner',
+  'bonuses',
+  'playScoring',
+  'opening',
+  'blocked',
+  'passwordHash',
+  'tokenHash',
+] as const;
+
+function collectAllKeys(value: unknown, keys = new Set<string>()): Set<string> {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectAllKeys(item, keys);
+    }
+    return keys;
+  }
+  if (typeof value === 'object' && value !== null) {
+    for (const [key, entry] of Object.entries(value)) {
+      keys.add(key);
+      collectAllKeys(entry, keys);
+    }
+  }
+  return keys;
+}
+
+function assertSnapshotHasNoSecretsOrRules(snapshot: RoomMessage): void {
+  const keys = collectAllKeys(snapshot);
+  const serialized = JSON.stringify(snapshot);
+  for (const forbidden of FORBIDDEN_SNAPSHOT_KEYS) {
+    expect(keys.has(forbidden)).toBe(false);
+    expect(serialized).not.toContain(`"${forbidden}":`);
+  }
+}
+
+function makeSimReport(games = 50): SimulationReport {
+  return {
+    games,
+    completed: games,
+    endedByTarget: games,
+    stuck: 0,
+    invariantViolations: [],
+    avgRounds: 4,
+    avgSteps: 25,
+    bonusCounts: {},
+    errors: [],
+  };
+}
+
+async function publishNewModeVersion(
+  modeRepository: ModeRepository,
+  modeId: ModeId,
+  ruleSet: ReturnType<typeof getPresetRuleSet>,
+  rulesSummary: string[],
+  changelog: string,
+  now: number,
+) {
+  await modeRepository.saveDraft({
+    modeId,
+    ruleSet,
+    rulesSummary,
+    now,
+  });
+  await modeRepository.recordSimulation({
+    modeId,
+    simHash: computeRuleSetHash(ruleSet),
+    ok: true,
+    report: makeSimReport(),
+    now: now + 10,
+  });
+  return modeRepository.publishDraft({
+    modeId,
+    changelog,
+    now: now + 20,
+  });
+}
 
 interface TestWsClient {
   readonly ws: WebSocket;
@@ -146,7 +233,7 @@ function createWsClient(url: string): TestWsClient {
   };
 }
 
-describe('B5 LobbyService', () => {
+describe('B5 LobbyService (GS3 v2)', () => {
   const openClients: TestWsClient[] = [];
   const appsToClose: FastifyInstance[] = [];
 
@@ -169,6 +256,7 @@ describe('B5 LobbyService', () => {
 
   async function startLobbyServer(serverOptions: BuildServerOptions = {}) {
     const repo = serverOptions.repo ?? new InMemoryRepository();
+    const modeRepository = serverOptions.modeRepository ?? new InMemoryModeRepository();
     const scheduler = new FakeScheduler();
     const connections = serverOptions.connections ?? new ConnectionRegistry();
     const config = loadConfig({
@@ -179,6 +267,7 @@ describe('B5 LobbyService', () => {
     const app = await buildServer(config, {
       logger: false,
       repo,
+      modeRepository,
       scheduler,
       clock: () => scheduler.now(),
       connections,
@@ -191,6 +280,7 @@ describe('B5 LobbyService', () => {
     return {
       app,
       repo,
+      modeRepository,
       scheduler,
       connections,
       wsBaseUrl: `ws://127.0.0.1:${port}/ws`,
@@ -211,15 +301,29 @@ describe('B5 LobbyService', () => {
 
     const room = RoomMessageSchema.parse(await client.nextMessage());
     expect(room.t).toBe('room');
+    assertSnapshotHasNoSecretsOrRules(room);
     return { client, initialRoom: room };
   }
 
-  async function setupRoomWithPlayers(app: FastifyInstance, nicknames: string[]) {
+  async function setupRoomWithPlayers(
+    app: FastifyInstance,
+    nicknames: string[],
+    roomInit: {
+      modeId?: ModeId;
+      options?: RoomOptionValues;
+      teamMode?: TeamMode;
+    } = {},
+  ) {
     const createRes = await app.inject({
       method: 'POST',
       url: '/api/rooms',
       remoteAddress: '10.0.0.1',
-      payload: { nickname: nicknames[0] },
+      payload: {
+        nickname: nicknames[0],
+        modeId: roomInit.modeId ?? 'cinco-pontos-familia',
+        ...(roomInit.options ? { options: roomInit.options } : {}),
+        ...(roomInit.teamMode ? { teamMode: roomInit.teamMode } : {}),
+      },
     });
     expect(createRes.statusCode).toBe(201);
     const host = CreateRoomResponseSchema.parse(createRes.json());
@@ -239,7 +343,7 @@ describe('B5 LobbyService', () => {
     return { roomCode: host.roomCode, host, guests };
   }
 
-  it('sends room snapshot on WS connect and broadcasts updates as players join', async () => {
+  it('sends v2 room snapshot with optionsSchema and rulesSummary on WS connect and broadcasts joins', async () => {
     const { app, wsBaseUrl } = await startLobbyServer();
     const { roomCode, host, guests } = await setupRoomWithPlayers(app, ['Alice', 'Bob']);
 
@@ -249,9 +353,20 @@ describe('B5 LobbyService', () => {
       host.playerToken,
     );
 
+    expect(hostRoom.v).toBe(2);
     expect(hostRoom.code).toBe(roomCode);
     expect(hostRoom.status).toBe('lobby');
     expect(hostRoom.hostSeat).toBe(0);
+    expect(hostRoom.config.modeId).toBe('cinco-pontos-familia');
+    expect(hostRoom.config.modeName).toBe('Cinco Pontos (Família)');
+    expect(hostRoom.config.modeVersion).toBe(1);
+    expect(hostRoom.config.options).toEqual({
+      bucho: true,
+      compra: false,
+      meta: '100',
+    });
+    expect(hostRoom.optionsSchema.map((o) => o.key)).toEqual(['bucho', 'compra', 'meta']);
+    expect(hostRoom.rulesSummary.length).toBeGreaterThan(0);
     expect(hostRoom.players).toEqual([
       { seat: 0, nickname: 'Alice', connected: true, team: null },
       { seat: 1, nickname: 'Bob', connected: false, team: null },
@@ -269,9 +384,7 @@ describe('B5 LobbyService', () => {
         { seat: 0, nickname: 'Alice', connected: true, team: null },
         { seat: 1, nickname: 'Bob', connected: true, team: null },
       ]);
-      const serialized = JSON.stringify(snapshot);
-      expect(serialized).not.toContain('passwordHash');
-      expect(serialized).not.toContain('tokenHash');
+      assertSnapshotHasNoSecretsOrRules(snapshot);
     }
   });
 
@@ -289,7 +402,7 @@ describe('B5 LobbyService', () => {
     guestClient.sendJson({
       v: PROTOCOL_VERSION,
       t: 'setConfig',
-      config: { targetPoints: 150 },
+      config: { options: { meta: '150' } },
     });
     const configErr = WsErrorMessageSchema.parse(await guestClient.nextMessage());
     expect(configErr.code).toBe('NOT_HOST');
@@ -314,7 +427,7 @@ describe('B5 LobbyService', () => {
     expect(startErr.ref).toBe('start');
   });
 
-  it('allows host setConfig to update rules/aids/pairs mode and broadcasts room', async () => {
+  it('allows host setConfig to update options, teamMode, aids and updates rulesSummary', async () => {
     const { app, wsBaseUrl } = await startLobbyServer();
     const { roomCode, host, guests } = await setupRoomWithPlayers(app, ['Alice', 'Bob', 'Carol']);
 
@@ -335,8 +448,7 @@ describe('B5 LobbyService', () => {
       t: 'setConfig',
       config: {
         teamMode: 'pairs',
-        targetPoints: 200,
-        drawEnabled: true,
+        options: { meta: '200', compra: true },
         aids: { scoringHint: true },
       },
     });
@@ -345,12 +457,19 @@ describe('B5 LobbyService', () => {
     const updatedForGuest = RoomMessageSchema.parse(await guestClient.nextMessage());
 
     for (const room of [updatedForHost, updatedForGuest]) {
+      assertSnapshotHasNoSecretsOrRules(room);
+      expect(room.config.modeId).toBe('cinco-pontos-familia');
+      expect(room.config.modeVersion).toBe(1);
       expect(room.config.teamMode).toBe('pairs');
-      expect(room.config.targetPoints).toBe(200);
-      expect(room.config.drawEnabled).toBe(true);
-      expect(room.config.handSize).toBe(5);
+      expect(room.config.options).toEqual({
+        bucho: true,
+        compra: true,
+        meta: '200',
+      });
       expect(room.config.aids.scoringHint).toBe(true);
       expect(room.config.aids.highlightPlayable).toBe(true);
+      expect(room.rulesSummary).toContain('Meta da partida: 200 pontos.');
+      expect(room.rulesSummary).toContain('Compra no monte ativada (5 pedras por mão).');
       expect(room.players).toEqual([
         { seat: 0, nickname: 'Alice', connected: true, team: 0 },
         { seat: 1, nickname: 'Bob', connected: true, team: 1 },
@@ -359,8 +478,181 @@ describe('B5 LobbyService', () => {
     }
   });
 
-  it('rejects start in pairs mode with 3 players and with only 1 player', async () => {
+  it('resets options to new mode defaults when host switches modeId in setConfig', async () => {
     const { app, wsBaseUrl } = await startLobbyServer();
+    const { roomCode, host } = await setupRoomWithPlayers(app, ['Alice', 'Bob'], {
+      modeId: 'cinco-pontos-familia',
+      options: { bucho: false, compra: true, meta: '200' },
+    });
+
+    const { client: hostClient, initialRoom } = await createPlayerClient(
+      wsBaseUrl,
+      roomCode,
+      host.playerToken,
+    );
+    expect(initialRoom.config.options).toEqual({
+      bucho: false,
+      compra: true,
+      meta: '200',
+    });
+
+    // Switching modeId without options resets to new mode defaults
+    hostClient.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: {
+        modeId: 'cinco-pontos-mvp',
+      },
+    });
+    const switchedRoom = RoomMessageSchema.parse(await hostClient.nextMessage());
+    assertSnapshotHasNoSecretsOrRules(switchedRoom);
+    expect(switchedRoom.config.modeId).toBe('cinco-pontos-mvp');
+    expect(switchedRoom.config.modeName).toBe('Cinco Pontos (Clássico)');
+    expect(switchedRoom.config.modeVersion).toBe(1);
+    expect(switchedRoom.config.options).toEqual({
+      compra: false,
+      meta: '100',
+    });
+    expect(switchedRoom.optionsSchema.map((o) => o.key)).toEqual(['compra', 'meta']);
+    expect(switchedRoom.rulesSummary).toContain('Meta da partida: 100 pontos.');
+
+    // Switching modeId with explicit options applies them on top of new mode defaults
+    hostClient.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: {
+        modeId: 'cinco-pontos-familia',
+        options: { meta: '150' },
+      },
+    });
+    const switchedBackRoom = RoomMessageSchema.parse(await hostClient.nextMessage());
+    assertSnapshotHasNoSecretsOrRules(switchedBackRoom);
+    expect(switchedBackRoom.config.modeId).toBe('cinco-pontos-familia');
+    expect(switchedBackRoom.config.options).toEqual({
+      bucho: true,
+      compra: false,
+      meta: '150',
+    });
+  });
+
+  it('rejects setConfig with INVALID_OPTIONS or MODE_NOT_FOUND without mutating room', async () => {
+    const { app, modeRepository, wsBaseUrl } = await startLobbyServer();
+    const { roomCode, host } = await setupRoomWithPlayers(app, ['Alice', 'Bob']);
+
+    const { client: hostClient } = await createPlayerClient(
+      wsBaseUrl,
+      roomCode,
+      host.playerToken,
+    );
+
+    hostClient.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: { options: { meta: '999' } },
+    });
+    const invalidOptErr = WsErrorMessageSchema.parse(await hostClient.nextMessage());
+    expect(invalidOptErr.code).toBe('INVALID_OPTIONS');
+    expect(invalidOptErr.ref).toBe('setConfig');
+
+    hostClient.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: { options: { unknownOption: true } },
+    });
+    const unknownOptErr = WsErrorMessageSchema.parse(await hostClient.nextMessage());
+    expect(unknownOptErr.code).toBe('INVALID_OPTIONS');
+    expect(unknownOptErr.ref).toBe('setConfig');
+
+    await modeRepository.setModeStatus('cinco-pontos-mvp', 'archived', 1_700_000_005_000);
+    hostClient.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: { modeId: 'cinco-pontos-mvp' },
+    });
+    const missingModeErr = WsErrorMessageSchema.parse(await hostClient.nextMessage());
+    expect(missingModeErr.code).toBe('MODE_NOT_FOUND');
+    expect(missingModeErr.ref).toBe('setConfig');
+  });
+
+  it('keeps two rooms pinned to different versions of the same mode concurrently', async () => {
+    const { app, modeRepository, wsBaseUrl } = await startLobbyServer();
+
+    // Room A created on v1 of cinco-pontos-familia
+    const roomA = await setupRoomWithPlayers(app, ['HostA', 'GuestA'], {
+      modeId: 'cinco-pontos-familia',
+    });
+
+    // Publish v2 with an extra choice ('250') in meta and default '150'
+    const v2RuleSet = getPresetRuleSet('cinco-pontos-familia');
+    v2RuleSet.match.targetPoints = 150;
+    const metaOpt = v2RuleSet.roomOptions.find((opt) => opt.key === 'meta');
+    if (metaOpt && metaOpt.type === 'enum') {
+      metaOpt.default = '150';
+      metaOpt.choices.push({ value: '250', label: '250 pontos' });
+      metaOpt.binds.byValue['250'] = [{ path: '/match/targetPoints', value: 250 }];
+    }
+    await publishNewModeVersion(
+      modeRepository,
+      'cinco-pontos-familia',
+      v2RuleSet,
+      ['v2 com meta até 250'],
+      'Adiciona meta 250',
+      1_700_000_020_000,
+    );
+
+    // Room B created after v2 is published -> pinned to v2
+    const roomB = await setupRoomWithPlayers(app, ['HostB', 'GuestB'], {
+      modeId: 'cinco-pontos-familia',
+    });
+
+    const { client: clientA, initialRoom: snapA } = await createPlayerClient(
+      wsBaseUrl,
+      roomA.roomCode,
+      roomA.host.playerToken,
+    );
+    const { client: clientB, initialRoom: snapB } = await createPlayerClient(
+      wsBaseUrl,
+      roomB.roomCode,
+      roomB.host.playerToken,
+    );
+
+    expect(snapA.config.modeVersion).toBe(1);
+    expect(snapA.config.options.meta).toBe('100');
+    expect(snapB.config.modeVersion).toBe(2);
+    expect(snapB.config.options.meta).toBe('150');
+
+    // Room A validates setConfig against its pinned v1 (rejects '250')
+    clientA.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: { options: { meta: '250' } },
+    });
+    const errA = WsErrorMessageSchema.parse(await clientA.nextMessage());
+    expect(errA.code).toBe('INVALID_OPTIONS');
+
+    // Even sending same modeId in setConfig keeps Room A on v1
+    clientA.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: { modeId: 'cinco-pontos-familia', options: { meta: '200' } },
+    });
+    const updatedA = RoomMessageSchema.parse(await clientA.nextMessage());
+    expect(updatedA.config.modeVersion).toBe(1);
+    expect(updatedA.config.options.meta).toBe('200');
+
+    // Room B validates against v2 and accepts '250'
+    clientB.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: { options: { meta: '250' } },
+    });
+    const updatedB = RoomMessageSchema.parse(await clientB.nextMessage());
+    expect(updatedB.config.modeVersion).toBe(2);
+    expect(updatedB.config.options.meta).toBe('250');
+  });
+
+  it('validates player count and teamMode rules from effective RuleSet on start', async () => {
+    const { app, modeRepository, wsBaseUrl } = await startLobbyServer();
     const { roomCode, host, guests } = await setupRoomWithPlayers(app, ['Alice', 'Bob', 'Carol']);
 
     const { client: hostClient } = await createPlayerClient(
@@ -369,7 +661,7 @@ describe('B5 LobbyService', () => {
       host.playerToken,
     );
 
-    // First verify 1 player check on a separate room
+    // 1 player -> PLAYERS_OUT_OF_RANGE
     const singleRoom = await setupRoomWithPlayers(app, ['Solo']);
     const { client: soloClient } = await createPlayerClient(
       wsBaseUrl,
@@ -381,7 +673,7 @@ describe('B5 LobbyService', () => {
     expect(soloErr.code).toBe('PLAYERS_OUT_OF_RANGE');
     expect(soloErr.ref).toBe('start');
 
-    // Now test pairs mode with 3 players
+    // Pairs mode with 3 players -> PAIRS_REQUIRES_4_PLAYERS
     await createPlayerClient(wsBaseUrl, roomCode, guests[0]!.playerToken);
     await hostClient.nextMessageOfType('room');
 
@@ -396,6 +688,46 @@ describe('B5 LobbyService', () => {
     const pairsErr = WsErrorMessageSchema.parse(await hostClient.nextMessage());
     expect(pairsErr.code).toBe('PAIRS_REQUIRES_4_PLAYERS');
     expect(pairsErr.ref).toBe('start');
+
+    // Custom mode requiring min 3 players and individual-only
+    const customRuleSet = getPresetRuleSet('cinco-pontos-mvp');
+    customRuleSet.players.min = 3;
+    customRuleSet.players.max = 4;
+    customRuleSet.players.teamModes = ['individual'];
+    await modeRepository.createMode({
+      id: 'mesa-trio-plus',
+      name: 'Mesa 3+ Individual',
+      description: 'Exige ao menos 3 jogadores',
+      ruleSet: customRuleSet,
+      rulesSummary: ['Mínimo 3 jogadores'],
+      initialState: 'published',
+      changelog: 'v1',
+      now: 1_700_000_030_000,
+    });
+
+    const trioRoom = await setupRoomWithPlayers(app, ['P1', 'P2'], {
+      modeId: 'mesa-trio-plus',
+    });
+    const { client: trioClient } = await createPlayerClient(
+      wsBaseUrl,
+      trioRoom.roomCode,
+      trioRoom.host.playerToken,
+    );
+
+    // Unsupported teamMode rejected in setConfig
+    trioClient.sendJson({
+      v: PROTOCOL_VERSION,
+      t: 'setConfig',
+      config: { teamMode: 'pairs' },
+    });
+    const unsupportedTeamErr = WsErrorMessageSchema.parse(await trioClient.nextMessage());
+    expect(unsupportedTeamErr.code).toBe('INVALID_OPTIONS');
+
+    // 2 players rejected on start because min is 3
+    trioClient.sendJson({ v: PROTOCOL_VERSION, t: 'start' });
+    const minPlayersErr = WsErrorMessageSchema.parse(await trioClient.nextMessage());
+    expect(minPlayersErr.code).toBe('PLAYERS_OUT_OF_RANGE');
+    expect(minPlayersErr.ref).toBe('start');
   });
 
   it('swapSeats swaps players, updates hostSeat, and updates WS seat routing', async () => {
@@ -414,7 +746,6 @@ describe('B5 LobbyService', () => {
     );
     await aliceClient.nextMessageOfType('room');
 
-    // Alice (host at seat 0) swaps seat 0 and seat 1 (Bob)
     aliceClient.sendJson({
       v: PROTOCOL_VERSION,
       t: 'swapSeats',
@@ -436,16 +767,14 @@ describe('B5 LobbyService', () => {
     expect(connections.getConnection(roomCode, 0)?.nickname).toBe('Bob');
     expect(connections.getConnection(roomCode, 1)?.nickname).toBe('Alice');
 
-    // Bob (now at seat 0) must be rejected as non-host
     bobClient.sendJson({
       v: PROTOCOL_VERSION,
       t: 'setConfig',
-      config: { targetPoints: 150 },
+      config: { options: { meta: '150' } },
     });
     const bobErr = WsErrorMessageSchema.parse(await bobClient.nextMessage());
     expect(bobErr.code).toBe('NOT_HOST');
 
-    // Alice (now at seat 1) retains host authority and can move herself to empty seat 2
     aliceClient.sendJson({
       v: PROTOCOL_VERSION,
       t: 'swapSeats',
@@ -474,7 +803,6 @@ describe('B5 LobbyService', () => {
       roomCode,
       host.playerToken,
     );
-    // Bob (seat 1) joins HTTP only (disconnected); Carol (seat 2) connects via WS
     const { client: carolClient } = await createPlayerClient(
       wsBaseUrl,
       roomCode,
@@ -495,7 +823,6 @@ describe('B5 LobbyService', () => {
       { seat: 2, nickname: 'Carol', connected: true, team: null },
     ]);
 
-    // If last connected player leaves and only disconnected Bob remains? Wait: if Bob also leaves/times out, room deletes
     const aliceRecord = await repo.getPlayerByTokenHash('nonexistent');
     expect(aliceRecord).toBeNull();
   });
@@ -542,7 +869,6 @@ describe('B5 LobbyService', () => {
     await aliceClient.nextMessageOfType('room');
     await aliceClient.nextMessageOfType('room');
 
-    // Host (Alice, seat 0) disconnects
     aliceClient.close(1000, 'network drop');
     await aliceClient.waitClose();
 
@@ -551,22 +877,18 @@ describe('B5 LobbyService', () => {
     expect(disconnectRoom.hostSeat).toBe(0);
     expect(disconnectRoom.players[0]?.connected).toBe(false);
 
-    // Just before 15s: host is still seat 0
     scheduler.advanceBy(14_999);
     expect((await repo.getRoom(roomCode))?.hostSeat).toBe(0);
 
-    // At 15s: host migrates to lowest connected seat (Bob, seat 1)
     scheduler.advanceBy(1);
     const migratedRoom = RoomMessageSchema.parse(await bobClient.nextMessage());
     await carolClient.nextMessageOfType('room');
     expect(migratedRoom.hostSeat).toBe(1);
     expect(migratedRoom.players).toHaveLength(3);
 
-    // Just before 60s: Alice is still in lobby
     scheduler.advanceBy(44_999);
     expect(await repo.getPlayersByRoom(roomCode)).toHaveLength(3);
 
-    // At 60s: Alice is evicted from the lobby
     scheduler.advanceBy(1);
     const evictedRoom = RoomMessageSchema.parse(await bobClient.nextMessage());
     await carolClient.nextMessageOfType('room');
@@ -596,14 +918,12 @@ describe('B5 LobbyService', () => {
     await aliceClient.waitClose();
     await bobClient.nextMessageOfType('room');
 
-    // Reconnect after 10s (before 15s host migration and 60s removal)
     scheduler.advanceBy(10_000);
     await createPlayerClient(wsBaseUrl, roomCode, host.playerToken);
     const reconnectedRoom = RoomMessageSchema.parse(await bobClient.nextMessage());
     expect(reconnectedRoom.hostSeat).toBe(0);
     expect(reconnectedRoom.players[0]?.connected).toBe(true);
 
-    // Advance past 60s: Alice stays in room and remains host
     scheduler.advanceBy(60_000);
     const roomRecord = await repo.getRoom(roomCode);
     const players = await repo.getPlayersByRoom(roomCode);
@@ -641,11 +961,10 @@ describe('B5 LobbyService', () => {
     expect((await repo.getRoom(roomCode))?.status).toBe('playing');
     expect(scheduler.pendingCount()).toBe(0);
 
-    // Lobby-only messages are rejected with WRONG_PHASE after game starts
     aliceClient.sendJson({
       v: PROTOCOL_VERSION,
       t: 'setConfig',
-      config: { targetPoints: 150 },
+      config: { options: { meta: '150' } },
     });
     const wrongPhaseErr = WsErrorMessageSchema.parse(await aliceClient.nextMessage());
     expect(wrongPhaseErr.code).toBe('WRONG_PHASE');

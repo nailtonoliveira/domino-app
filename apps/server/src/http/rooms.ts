@@ -19,6 +19,7 @@ export function registerRoomRoutes(app: FastifyInstance, roomService: RoomServic
           error: {
             code: err.code,
             message: err.message,
+            ...(err.details && err.details.length > 0 ? { details: err.details } : {}),
           },
         });
       }

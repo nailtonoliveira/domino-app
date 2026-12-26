@@ -47,6 +47,12 @@ export class InMemoryRepository implements Repository {
       status: input.status,
       hostSeat: input.hostSeat,
       passwordHash: input.passwordHash,
+      modeId: input.modeId ?? null,
+      modeVersion: input.modeVersion ?? null,
+      options:
+        input.options !== undefined && input.options !== null
+          ? structuredClone(input.options)
+          : null,
       config: structuredClone(input.config),
       createdAt: input.now,
       updatedAt: input.now,
@@ -73,6 +79,13 @@ export class InMemoryRepository implements Repository {
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.hostSeat !== undefined ? { hostSeat: patch.hostSeat } : {}),
       ...(patch.passwordHash !== undefined ? { passwordHash: patch.passwordHash } : {}),
+      ...(patch.modeId !== undefined ? { modeId: patch.modeId } : {}),
+      ...(patch.modeVersion !== undefined ? { modeVersion: patch.modeVersion } : {}),
+      ...(patch.options !== undefined
+        ? {
+            options: patch.options === null ? null : structuredClone(patch.options),
+          }
+        : {}),
       ...(patch.config !== undefined ? { config: structuredClone(patch.config) } : {}),
       updatedAt: patch.updatedAt,
       lastActivityAt: patch.lastActivityAt ?? existing.lastActivityAt,
