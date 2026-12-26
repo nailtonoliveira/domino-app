@@ -167,19 +167,56 @@ function isSqliteUniqueConstraintError(err: unknown): boolean {
   );
 }
 
+const LEGACY_FALLBACK_MODE_ID = 'cinco-pontos-mvp' as ModeId;
+const LEGACY_FALLBACK_MODE_VERSION = 1;
+const VALID_LEGACY_META_VALUES = new Set(['50', '100', '150', '200']);
+
+function deriveLegacyRoomMode(config: unknown): {
+  modeId: ModeId;
+  modeVersion: number;
+  options: RoomOptionValues;
+} {
+  const raw =
+    typeof config === 'object' && config !== null ? (config as Record<string, unknown>) : {};
+  const drawEnabled = Boolean(raw.drawEnabled);
+  const rawTarget = raw.targetPoints;
+  const candidateMeta =
+    typeof rawTarget === 'number' && Number.isFinite(rawTarget)
+      ? String(rawTarget)
+      : typeof rawTarget === 'string' && rawTarget.trim() !== ''
+        ? rawTarget.trim()
+        : '100';
+  const meta = VALID_LEGACY_META_VALUES.has(candidateMeta) ? candidateMeta : '100';
+
+  return {
+    modeId: LEGACY_FALLBACK_MODE_ID,
+    modeVersion: LEGACY_FALLBACK_MODE_VERSION,
+    options: {
+      compra: drawEnabled,
+      meta,
+    },
+  };
+}
+
 function toRoomRecord(row: SQLRow): RoomRecord {
+  const config = JSON.parse(String(row.config_json)) as GameConfig;
+  const legacy = row.mode_id === null ? deriveLegacyRoomMode(config) : null;
+
   return {
     code: String(row.code) as RoomCode,
     status: String(row.status) as RoomStatus,
     hostSeat: Number(row.host_seat) as Seat,
     passwordHash: row.password_hash === null ? null : String(row.password_hash),
-    modeId: row.mode_id === null ? null : (String(row.mode_id) as ModeId),
-    modeVersion: row.mode_version === null ? null : Number(row.mode_version),
+    modeId: legacy ? legacy.modeId : (String(row.mode_id) as ModeId),
+    modeVersion:
+      row.mode_version === null
+        ? (legacy ? legacy.modeVersion : null)
+        : Number(row.mode_version),
     options:
       row.options_json === null
-        ? null
+        ? (legacy ? legacy.options : null)
         : (JSON.parse(String(row.options_json)) as RoomOptionValues),
-    config: JSON.parse(String(row.config_json)) as GameConfig,
+    config,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     lastActivityAt: Number(row.last_activity_at),
@@ -254,6 +291,7 @@ export class SqliteRepository implements Repository {
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     this.runMigrations();
+    this.ensureLegacyRoomsBackfilled();
 
     this.insertRoomStmt = this.db.prepare(
       `INSERT INTO rooms (code, status, host_seat, password_hash, mode_id, mode_version, options_json, config_json, created_at, updated_at, last_activity_at)
@@ -337,15 +375,19 @@ export class SqliteRepository implements Repository {
   }
 
   async createRoom(input: CreateRoomInput): Promise<RoomRecord> {
-    const modeId = input.modeId ?? null;
-    const modeVersion = input.modeVersion ?? null;
+    const configCopy = structuredClone(input.config);
+    const configJson = JSON.stringify(configCopy);
+    const legacy = input.modeId == null ? deriveLegacyRoomMode(configCopy) : null;
+    const modeId = input.modeId ?? legacy!.modeId;
+    const modeVersion =
+      input.modeVersion !== undefined && input.modeVersion !== null
+        ? input.modeVersion
+        : (legacy ? legacy.modeVersion : null);
     const optionsCopy =
       input.options !== undefined && input.options !== null
         ? structuredClone(input.options)
-        : null;
+        : (legacy ? legacy.options : null);
     const optionsJson = optionsCopy === null ? null : JSON.stringify(optionsCopy);
-    const configCopy = structuredClone(input.config);
-    const configJson = JSON.stringify(configCopy);
 
     try {
       this.insertRoomStmt.run(
@@ -634,8 +676,52 @@ export class SqliteRepository implements Repository {
       }
       this.runInTransaction(() => {
         this.db.exec(migration.sql);
+        if (migration.version === 2) {
+          this.backfillLegacyRoomsInTx();
+        }
         insertMigration.run(migration.version, Date.now());
       });
+    }
+  }
+
+  private ensureLegacyRoomsBackfilled(): void {
+    const pending = this.db
+      .prepare(`SELECT 1 FROM rooms WHERE mode_id IS NULL LIMIT 1`)
+      .get();
+    if (!pending) {
+      return;
+    }
+    this.runInTransaction(() => {
+      this.backfillLegacyRoomsInTx();
+    });
+  }
+
+  private backfillLegacyRoomsInTx(): void {
+    const legacyRows = this.db
+      .prepare(`SELECT code, config_json FROM rooms WHERE mode_id IS NULL`)
+      .all();
+    if (legacyRows.length === 0) {
+      return;
+    }
+
+    const updateStmt = this.db.prepare(
+      `UPDATE rooms SET mode_id = ?, mode_version = ?, options_json = ? WHERE code = ? AND mode_id IS NULL`,
+    );
+
+    for (const row of legacyRows) {
+      let parsedConfig: unknown = null;
+      try {
+        parsedConfig = JSON.parse(String(row.config_json));
+      } catch {
+        parsedConfig = null;
+      }
+      const legacy = deriveLegacyRoomMode(parsedConfig);
+      updateStmt.run(
+        legacy.modeId,
+        legacy.modeVersion,
+        JSON.stringify(legacy.options),
+        String(row.code),
+      );
     }
   }
 

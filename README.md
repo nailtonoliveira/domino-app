@@ -59,3 +59,16 @@ npm run check:licenses
 
 ## Variáveis de ambiente
 Consulte [`.env.example`](.env.example).
+
+## Operação (Admin e Migração de Dados v2)
+
+### Painel Admin (`/admin`)
+- O painel `/admin` e as rotas `/api/admin/*` ficam **desativados por padrão** (retornando `404` na API) enquanto `ADMIN_PASSWORD` e `ADMIN_PASSWORD_HASH` estiverem vazios.
+- Para habilitar, defina `ADMIN_PASSWORD` (ou `ADMIN_PASSWORD_HASH` no formato `scrypt$...`).
+- **Segurança da senha:** use uma senha com **12 ou mais caracteres** (o servidor emite aviso no boot se menor).
+- **Segredo de sessão:** `ADMIN_SESSION_SECRET` assina o cookie `admin_session` (HMAC). Se omitido, um segredo aleatório é gerado a cada inicialização (reiniciar o servidor invalida sessões admin ativas).
+- **Exposição na rede:** recomenda-se usar `/admin` **apenas na LAN** e deixar `ADMIN_PASSWORD` / `ADMIN_PASSWORD_HASH` **vazios** ao abrir túneis públicos (`./scripts/share-online.sh`, `cloudflared`, `ngrok`).
+
+### Migração 2 do Banco e Dados Legados (v1 → v2)
+- Ao subir com um banco SQLite v1 existente, a **migração 2** cria as tabelas de modos (`game_modes`, `game_mode_versions`, `admin_audit_log`) e preenche automaticamente salas legadas (`rooms` com `mode_id` nulo) para o modo `cinco-pontos-mvp` versão `1`, convertendo `config_json` (`drawEnabled`, `targetPoints`) para `options_json` (`{ compra, meta }`) e preservando `teamMode` e `aids`.
+- **Partidas em andamento legadas:** snapshots antigos (`schemaVersion !== 2`) não são compatíveis após a atualização; ao reconectar ou tentar jogar nessas salas, o servidor responde com `LEGACY_GAME_UNSUPPORTED` (as salas antigas são limpas automaticamente após o período de retenção).

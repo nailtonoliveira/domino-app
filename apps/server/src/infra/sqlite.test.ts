@@ -153,7 +153,7 @@ describe('SqliteRepository disk persistence & migrations', () => {
     }
   });
 
-  it('upgrades a v1 database to v2 preserving existing rooms with nullable mode columns', async () => {
+  it('upgrades a v1 database to v2 and backfills legacy rooms to cinco-pontos-mvp v1', async () => {
     const dbPath = makeTempDbPath();
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
@@ -212,12 +212,19 @@ describe('SqliteRepository disk persistence & migrations', () => {
       expect(room).not.toBeNull();
       expect(room?.code).toBe('LEGC22');
       expect(room?.config).toEqual(DEFAULT_GAME_CONFIG);
+      expect(room?.modeId).toBe('cinco-pontos-mvp');
+      expect(room?.modeVersion).toBe(1);
+      expect(room?.options).toEqual({ compra: false, meta: '100' });
 
       const rawRoom = upgraded
         .getDatabase()
         .prepare(`SELECT mode_id, mode_version, options_json FROM rooms WHERE code = ?`)
         .get('LEGC22');
-      expect(rawRoom).toEqual({ mode_id: null, mode_version: null, options_json: null });
+      expect(rawRoom).toEqual({
+        mode_id: 'cinco-pontos-mvp',
+        mode_version: 1,
+        options_json: JSON.stringify({ compra: false, meta: '100' }),
+      });
     } finally {
       upgraded.close();
     }
