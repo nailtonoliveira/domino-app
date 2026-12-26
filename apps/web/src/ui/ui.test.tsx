@@ -281,17 +281,17 @@ describe('C4 — LobbyScreen', () => {
     expect(startBtn.disabled).toBe(true);
     expect(container.textContent).toContain(PT_BR.lobby.startDisabledPairsNeedFour);
 
-    // Host toggles target points and drawEnabled
-    const pts200Btn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('200'),
+    // Host steps target points and toggles drawEnabled from optionsSchema
+    const incrementPointsBtn = container.querySelector(
+      'button[aria-label="Aumentar Meta de pontos"]',
     ) as HTMLButtonElement;
-    clickElement(pts200Btn);
+    clickElement(incrementPointsBtn);
     expect(sent).toContainEqual({
       v: PROTOCOL_VERSION,
       t: 'setConfig',
       config: {
         options: {
-          targetPoints: 200,
+          targetPoints: 150,
           drawEnabled: false,
           bucho: true,
           bonusPass: true,

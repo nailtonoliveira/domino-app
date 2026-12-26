@@ -1,19 +1,20 @@
 import {
   PROTOCOL_VERSION,
   type AidsConfig,
+  type RoomOptionPublic,
   type Seat,
   type SetRoomConfigPayload,
 } from '@domino/protocol';
 import type { JSX } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useId, useState } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
 import { type AppState, appStore, useAppStore } from '../../app/store';
 import { PT_BR, formatMessage } from '../../i18n/pt-BR';
 import type { GameClient } from '../../net/types';
 import { ChatPanel } from '../chat/ChatPanel';
+import { useModesList } from '../modeHelpers';
 
 const SEATS: readonly Seat[] = [0, 1, 2, 3];
-const TARGET_POINTS_OPTIONS = [50, 100, 150, 200] as const;
 
 const COMFORT_AID_KEYS: readonly (keyof AidsConfig)[] = [
   'highlightPlayable',
@@ -56,9 +57,37 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
+function resolveOptionNumber(option: Extract<RoomOptionPublic, { type: 'number' }>, raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : option.default;
+}
+
+function stepNumberOption(
+  current: number,
+  delta: number,
+  min?: number,
+  max?: number,
+): number {
+  const next = Number((current + delta).toFixed(6));
+  const clampedMin = min !== undefined ? Math.max(min, next) : next;
+  return max !== undefined ? Math.min(max, clampedMin) : clampedMin;
+}
+
+function formatReadOnlyOptionValue(option: RoomOptionPublic, rawValue: unknown): string {
+  if (option.type === 'boolean') {
+    const boolVal = typeof rawValue === 'boolean' ? rawValue : option.default;
+    return boolVal ? PT_BR.lobby.aidOn : PT_BR.lobby.aidOff;
+  }
+  if (option.type === 'enum') {
+    const strVal = typeof rawValue === 'string' ? rawValue : option.default;
+    return option.choices.find((choice) => choice.value === strVal)?.label ?? strVal;
+  }
+  return String(resolveOptionNumber(option, rawValue));
+}
+
 /**
- * C4 — Lobby screen with room code sharing, player seats & teams,
- * host-only config/seat-swap/start controls, read-only non-host view, and embedded chat.
+ * C4 + GW3 — Data-driven lobby screen with room code sharing, player seats & teams,
+ * dynamic mode switcher (with reset confirmation), server-driven optionsSchema form,
+ * collapsible rulesSummary, read-only non-host view, and embedded chat.
  */
 export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX.Element {
   const room = useAppStore((s) => s.room, store);
@@ -67,12 +96,30 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
 
   const [copyFeedback, setCopyFeedback] = useState<'code' | 'link' | 'error' | null>(null);
   const [swapSourceSeat, setSwapSourceSeat] = useState<Seat | null>(null);
+  const [pendingModeId, setPendingModeId] = useState<string | null>(null);
+  const [rulesExpanded, setRulesExpanded] = useState(false);
+
+  const modeSelectId = useId();
+  const rulesPanelId = useId();
+
+  const {
+    modes,
+    status: modesStatus,
+    errorMessage: modesError,
+    reload: reloadModes,
+  } = useModesList(client);
 
   const roomCode = room?.code ?? session?.roomCode ?? '—';
   const mySeat = session?.seat;
   const isHost = room !== null && mySeat !== undefined && room.hostSeat === mySeat;
   const players = room?.players ?? [];
   const config = room?.config;
+
+  useEffect(() => {
+    if (config && pendingModeId === config.modeId) {
+      setPendingModeId(null);
+    }
+  }, [config, pendingModeId]);
 
   const showCopyFeedback = (kind: 'code' | 'link' | 'error'): void => {
     setCopyFeedback(kind);
@@ -120,6 +167,31 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
     });
   };
 
+  const handleOptionChange = (key: string, nextValue: unknown): void => {
+    if (!config) return;
+    sendConfig({
+      options: {
+        ...config.options,
+        [key]: nextValue,
+      },
+    });
+  };
+
+  const handleModeSelectChange = (nextModeId: string): void => {
+    if (!isHost || !config) return;
+    if (nextModeId === config.modeId) {
+      setPendingModeId(null);
+      return;
+    }
+    setPendingModeId(nextModeId);
+  };
+
+  const handleConfirmModeSwitch = (): void => {
+    if (!pendingModeId) return;
+    sendConfig({ modeId: pendingModeId });
+    setPendingModeId(null);
+  };
+
   const handleSwapClick = (seat: Seat): void => {
     if (!isHost) return;
     if (swapSourceSeat === null) {
@@ -153,9 +225,10 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
     store.getState().resetSession();
   };
 
-  const targetPoints =
-    typeof config?.options.targetPoints === 'number' ? config.options.targetPoints : 100;
-  const drawEnabled = Boolean(config?.options.drawEnabled);
+  const currentModeCard = config ? modes.find((m) => m.id === config.modeId) : undefined;
+  const supportedTeamModes = currentModeCard?.players.teamModes ?? ['individual', 'pairs'];
+  const supportsIndividual = supportedTeamModes.includes('individual');
+  const supportsPairs = supportedTeamModes.includes('pairs');
 
   let startDisabledReason: string | null = null;
   if (config) {
@@ -354,35 +427,126 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
           <section class="app-card" aria-label={PT_BR.lobby.configTitle}>
             <h2 class="lobby-section-title">{PT_BR.lobby.configTitle}</h2>
 
+            <div class="lobby-mode-header">
+              <div class="lobby-mode-title-row">
+                <span class="config-group-label">{PT_BR.lobby.modeLabel}</span>
+                <span class="ui-badge">
+                  {formatMessage(PT_BR.modes.versionBadge, { version: config.modeVersion })}
+                </span>
+              </div>
+              <strong class="lobby-mode-name">{config.modeName}</strong>
+
+              {isHost ? (
+                <div class="lobby-mode-select-row">
+                  <label class="config-group-label" for={modeSelectId}>
+                    {PT_BR.lobby.modeSwitchLabel}
+                  </label>
+                  <select
+                    id={modeSelectId}
+                    class="ui-input"
+                    aria-label={PT_BR.lobby.modeSwitchLabel}
+                    disabled={modesStatus === 'loading' && modes.length === 0}
+                    value={pendingModeId ?? config.modeId}
+                    onChange={(e) => handleModeSelectChange(e.currentTarget.value)}
+                  >
+                    {!modes.some((m) => m.id === config.modeId) ? (
+                      <option value={config.modeId}>{config.modeName}</option>
+                    ) : null}
+                    {modes.map((mode) => (
+                      <option key={mode.id} value={mode.id}>
+                        {mode.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  {modesStatus === 'loading' ? (
+                    <span class="ui-subtitle">{PT_BR.lobby.modeLoading}</span>
+                  ) : null}
+
+                  {modesStatus === 'error' ? (
+                    <div class="ui-alert ui-alert--warn" role="status">
+                      <span>{modesError ?? PT_BR.lobby.modeLoadError}</span>{' '}
+                      <button
+                        type="button"
+                        class="app-btn touch-target"
+                        onClick={reloadModes}
+                      >
+                        {PT_BR.common.retry}
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {pendingModeId !== null ? (
+                    <div
+                      class="lobby-mode-confirm"
+                      role="alertdialog"
+                      aria-label={PT_BR.lobby.modeSwitchConfirmTitle}
+                    >
+                      <strong>{PT_BR.lobby.modeSwitchConfirmTitle}</strong>
+                      <span>{PT_BR.lobby.modeSwitchConfirmMessage}</span>
+                      <div class="lobby-mode-confirm-actions">
+                        <button
+                          type="button"
+                          class="app-btn app-btn--primary touch-target"
+                          onClick={handleConfirmModeSwitch}
+                        >
+                          {PT_BR.common.confirm}
+                        </button>
+                        <button
+                          type="button"
+                          class="app-btn touch-target"
+                          onClick={() => setPendingModeId(null)}
+                        >
+                          {PT_BR.common.cancel}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div class="lobby-rules-collapsible">
+              <button
+                type="button"
+                class="app-btn lobby-rules-toggle touch-target"
+                aria-expanded={rulesExpanded}
+                aria-controls={rulesPanelId}
+                aria-label={
+                  rulesExpanded
+                    ? PT_BR.lobby.rulesSummaryToggleHide
+                    : PT_BR.lobby.rulesSummaryToggleShow
+                }
+                onClick={() => setRulesExpanded((prev) => !prev)}
+              >
+                <span>{PT_BR.lobby.rulesSummaryTitle}</span>
+                <span aria-hidden="true">{rulesExpanded ? '▲' : '▼'}</span>
+              </button>
+
+              {rulesExpanded ? (
+                <div id={rulesPanelId} class="lobby-rules-body">
+                  {room.rulesSummary.length > 0 ? (
+                    <ul class="lobby-rules-list">
+                      {room.rulesSummary.map((rule, index) => (
+                        <li key={`${index}-${rule}`}>{rule}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p class="ui-subtitle">{PT_BR.modes.noRulesSummary}</p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
             {isHost ? (
               <>
-                <div class="config-group">
-                  <span class="config-group-label">{PT_BR.lobby.targetPointsLabel}</span>
-                  <div class="config-options-row" role="group" aria-label={PT_BR.lobby.targetPointsLabel}>
-                    {TARGET_POINTS_OPTIONS.map((pts) => (
-                      <button
-                        key={pts}
-                        type="button"
-                        class="config-pill touch-target"
-                        aria-pressed={targetPoints === pts}
-                        onClick={() =>
-                          sendConfig({
-                            options: { ...config.options, targetPoints: pts },
-                          })
-                        }
-                      >
-                        {formatMessage(PT_BR.lobby.pointsSuffix, { points: pts })}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 <div class="config-group">
                   <span class="config-group-label">{PT_BR.lobby.teamModeLabel}</span>
                   <div class="config-options-row" role="group" aria-label={PT_BR.lobby.teamModeLabel}>
                     <button
                       type="button"
                       class="config-pill touch-target"
+                      disabled={!supportsIndividual}
                       aria-pressed={config.teamMode === 'individual'}
                       onClick={() => sendConfig({ teamMode: 'individual' })}
                     >
@@ -391,6 +555,7 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                     <button
                       type="button"
                       class="config-pill touch-target"
+                      disabled={!supportsPairs}
                       aria-pressed={config.teamMode === 'pairs'}
                       onClick={() => sendConfig({ teamMode: 'pairs' })}
                     >
@@ -404,31 +569,116 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                   ) : null}
                 </div>
 
-                <div class="config-group">
-                  <div class="config-switch-row">
-                    <div>
-                      <div class="config-group-label">{PT_BR.lobby.drawEnabledLabel}</div>
-                      <div class="ui-subtitle">
-                        {drawEnabled ? PT_BR.lobby.drawEnabledOn : PT_BR.lobby.drawEnabledOff}
+                {room.optionsSchema.length === 0 ? (
+                  <p class="ui-subtitle" style={{ marginBottom: 'var(--space-4)' }}>
+                    {PT_BR.lobby.noModeOptions}
+                  </p>
+                ) : (
+                  room.optionsSchema.map((opt) => {
+                    const rawVal = config.options[opt.key];
+                    if (opt.type === 'boolean') {
+                      const boolVal = typeof rawVal === 'boolean' ? rawVal : opt.default;
+                      return (
+                        <div key={opt.key} class="config-group">
+                          <div class="config-switch-row">
+                            <div>
+                              <div class="config-group-label">{opt.label}</div>
+                              {opt.help ? (
+                                <div class="lobby-option-help">{opt.help}</div>
+                              ) : null}
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              class="ui-switch touch-target"
+                              aria-checked={boolVal}
+                              aria-label={opt.label}
+                              onClick={() => handleOptionChange(opt.key, !boolVal)}
+                            >
+                              {boolVal ? PT_BR.lobby.aidOn : PT_BR.lobby.aidOff}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (opt.type === 'enum') {
+                      const strVal = typeof rawVal === 'string' ? rawVal : opt.default;
+                      return (
+                        <div key={opt.key} class="config-group">
+                          <span class="config-group-label">{opt.label}</span>
+                          {opt.help ? <div class="lobby-option-help">{opt.help}</div> : null}
+                          <div class="config-options-row" role="group" aria-label={opt.label}>
+                            {opt.choices.map((choice) => (
+                              <button
+                                key={choice.value}
+                                type="button"
+                                class="config-pill touch-target"
+                                aria-pressed={strVal === choice.value}
+                                onClick={() => handleOptionChange(opt.key, choice.value)}
+                              >
+                                {choice.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const numVal = resolveOptionNumber(opt, rawVal);
+                    const step = opt.step ?? 1;
+                    const atMin = opt.min !== undefined && numVal <= opt.min;
+                    const atMax = opt.max !== undefined && numVal >= opt.max;
+
+                    return (
+                      <div key={opt.key} class="config-group">
+                        <div class="config-switch-row">
+                          <div>
+                            <div class="config-group-label">{opt.label}</div>
+                            {opt.help ? <div class="lobby-option-help">{opt.help}</div> : null}
+                          </div>
+                          <div class="lobby-stepper" role="group" aria-label={opt.label}>
+                            <button
+                              type="button"
+                              class="app-btn lobby-stepper-btn touch-target"
+                              aria-label={formatMessage(PT_BR.lobby.decrementOptionAria, {
+                                label: opt.label,
+                              })}
+                              disabled={atMin}
+                              onClick={() =>
+                                handleOptionChange(
+                                  opt.key,
+                                  stepNumberOption(numVal, -step, opt.min, opt.max),
+                                )
+                              }
+                            >
+                              -
+                            </button>
+                            <span class="lobby-stepper-value" aria-live="polite">
+                              {numVal}
+                            </span>
+                            <button
+                              type="button"
+                              class="app-btn lobby-stepper-btn touch-target"
+                              aria-label={formatMessage(PT_BR.lobby.incrementOptionAria, {
+                                label: opt.label,
+                              })}
+                              disabled={atMax}
+                              onClick={() =>
+                                handleOptionChange(
+                                  opt.key,
+                                  stepNumberOption(numVal, step, opt.min, opt.max),
+                                )
+                              }
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      class="ui-switch touch-target"
-                      aria-checked={drawEnabled}
-                      aria-label={PT_BR.lobby.drawEnabledLabel}
-                      onClick={() => {
-                        const nextDraw = !drawEnabled;
-                        sendConfig({
-                          options: { ...config.options, drawEnabled: nextDraw },
-                        });
-                      }}
-                    >
-                      {drawEnabled ? PT_BR.lobby.aidOn : PT_BR.lobby.aidOff}
-                    </button>
-                  </div>
-                </div>
+                    );
+                  })
+                )}
 
                 <fieldset class="config-fieldset">
                   <legend>{PT_BR.lobby.aidsComfortGroup}</legend>
@@ -506,12 +756,6 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                   }}
                 >
                   <div class="config-switch-row">
-                    <dt class="config-group-label">{PT_BR.lobby.targetPointsLabel}</dt>
-                    <dd style={{ margin: 0, fontWeight: 600 }}>
-                      {formatMessage(PT_BR.lobby.pointsSuffix, { points: targetPoints })}
-                    </dd>
-                  </div>
-                  <div class="config-switch-row">
                     <dt class="config-group-label">{PT_BR.lobby.teamModeLabel}</dt>
                     <dd style={{ margin: 0, fontWeight: 600 }}>
                       {config.teamMode === 'pairs'
@@ -519,12 +763,15 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                         : PT_BR.lobby.teamModeIndividual}
                     </dd>
                   </div>
-                  <div class="config-switch-row">
-                    <dt class="config-group-label">{PT_BR.lobby.drawEnabledLabel}</dt>
-                    <dd style={{ margin: 0, fontWeight: 600 }}>
-                      {drawEnabled ? PT_BR.lobby.drawEnabledOn : PT_BR.lobby.drawEnabledOff}
-                    </dd>
-                  </div>
+
+                  {room.optionsSchema.map((opt) => (
+                    <div key={opt.key} class="config-switch-row">
+                      <dt class="config-group-label">{opt.label}</dt>
+                      <dd style={{ margin: 0, fontWeight: 600 }}>
+                        {formatReadOnlyOptionValue(opt, config.options[opt.key])}
+                      </dd>
+                    </div>
+                  ))}
                 </dl>
 
                 <fieldset class="config-fieldset">

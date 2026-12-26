@@ -163,8 +163,71 @@ export interface MockConfigOverrides {
   aids?: Partial<AidsConfig>;
 }
 
+export function buildMockRulesSummary(
+  mode: ModeDetail,
+  options: Record<string, unknown>,
+): string[] {
+  const summary: string[] = ['A primeira rodada abre com o maior carro da mesa.'];
+
+  if (mode.id === 'cinco-pontos-familia') {
+    summary.push('Soma das pontas múltipla de 5 marca pontos imediatamente.');
+    summary.push(
+      options.bucho === false
+        ? 'Bucho desligado: apenas 2 braços (esquerda e direita) ficam abertos.'
+        : 'Bucho ligado: o primeiro carro abre até 4 braços.',
+    );
+    summary.push(
+      options.bonusPass === false
+        ? 'Sem bônus de passe ou batida com carro.'
+        : 'Passe vale +20 pts; todos passarem vale +50 pts; bater com carro vale +20 pts.',
+    );
+  } else if (mode.id === 'cinco-pontos-mvp') {
+    summary.push('Apenas 2 braços (esquerda e direita) ficam abertos.');
+    summary.push('Soma das pontas múltipla de 5 marca pontos imediatamente.');
+  } else {
+    summary.splice(0, summary.length, ...mode.rulesSummary);
+  }
+
+  if (typeof options.drawEnabled === 'boolean') {
+    summary.push(
+      options.drawEnabled
+        ? 'Compra de pedras ligada (5 pedras iniciais na mão).'
+        : 'Compra de pedras desligada (7 pedras iniciais na mão).',
+    );
+  }
+
+  if (typeof options.targetPoints === 'number' && Number.isFinite(options.targetPoints)) {
+    summary.push(`Meta da partida: ${options.targetPoints} pontos.`);
+  }
+
+  return summary;
+}
+
+function validateMockOptionValue(option: RoomOptionPublic, value: unknown): boolean {
+  if (option.type === 'boolean') {
+    return typeof value === 'boolean';
+  }
+  if (option.type === 'enum') {
+    return typeof value === 'string' && option.choices.some((choice) => choice.value === value);
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return false;
+  }
+  if (option.min !== undefined && value < option.min) {
+    return false;
+  }
+  if (option.max !== undefined && value > option.max) {
+    return false;
+  }
+  return true;
+}
+
 export function createMockConfig(overrides?: MockConfigOverrides): RoomConfigSnapshot {
   const mode = resolveMockMode(overrides?.modeId);
+  const teamMode =
+    overrides?.teamMode && mode.players.teamModes.includes(overrides.teamMode)
+      ? overrides.teamMode
+      : mode.players.teamModes[0] ?? 'individual';
   return {
     modeId: mode.id,
     modeName: overrides?.modeName ?? mode.name,
@@ -173,7 +236,7 @@ export function createMockConfig(overrides?: MockConfigOverrides): RoomConfigSna
       ...getDefaultOptionsForMode(mode),
       ...overrides?.options,
     },
-    teamMode: overrides?.teamMode ?? 'individual',
+    teamMode,
     aids: {
       ...DEFAULT_AIDS_CONFIG,
       ...overrides?.aids,
@@ -184,7 +247,10 @@ export function createMockConfig(overrides?: MockConfigOverrides): RoomConfigSna
 export function applyMockSetConfig(
   current: RoomSnapshot,
   patch: SetRoomConfigPayload,
-): { snapshot: RoomSnapshot; error?: { code: 'MODE_NOT_FOUND'; message: string } } {
+): {
+  snapshot: RoomSnapshot;
+  error?: { code: 'MODE_NOT_FOUND' | 'INVALID_OPTIONS'; message: string };
+} {
   const nextModeId = patch.modeId ?? current.config.modeId;
   const mode = MOCK_MODE_BY_ID[nextModeId];
   if (!mode) {
@@ -197,15 +263,44 @@ export function applyMockSetConfig(
   const modeChanged = patch.modeId !== undefined && patch.modeId !== current.config.modeId;
   const baseOptions = modeChanged ? getDefaultOptionsForMode(mode) : current.config.options;
 
+  if (patch.options) {
+    const schemaByKey = new Map(mode.options.map((opt) => [opt.key, opt]));
+    for (const [key, value] of Object.entries(patch.options)) {
+      const schema = schemaByKey.get(key);
+      if (!schema || !validateMockOptionValue(schema, value)) {
+        return {
+          snapshot: current,
+          error: { code: 'INVALID_OPTIONS', message: `Invalid option "${key}"` },
+        };
+      }
+    }
+  }
+
+  const nextOptions = {
+    ...baseOptions,
+    ...patch.options,
+  };
+
+  const requestedTeamMode = patch.teamMode ?? current.config.teamMode;
+  if (patch.teamMode && !mode.players.teamModes.includes(patch.teamMode)) {
+    return {
+      snapshot: current,
+      error: {
+        code: 'INVALID_OPTIONS',
+        message: `Team mode "${patch.teamMode}" is not supported by mode "${mode.id}"`,
+      },
+    };
+  }
+  const nextTeamMode = mode.players.teamModes.includes(requestedTeamMode)
+    ? requestedTeamMode
+    : mode.players.teamModes[0] ?? 'individual';
+
   const nextConfig: RoomConfigSnapshot = {
     modeId: mode.id,
     modeName: mode.name,
     modeVersion: mode.version,
-    options: {
-      ...baseOptions,
-      ...patch.options,
-    },
-    teamMode: patch.teamMode ?? current.config.teamMode,
+    options: nextOptions,
+    teamMode: nextTeamMode,
     aids: {
       ...current.config.aids,
       ...patch.aids,
@@ -222,7 +317,7 @@ export function applyMockSetConfig(
       ...current,
       config: nextConfig,
       optionsSchema: mode.options.map((opt) => ({ ...opt })),
-      rulesSummary: [...mode.rulesSummary],
+      rulesSummary: buildMockRulesSummary(mode, nextConfig.options),
       players,
     },
   };
@@ -246,7 +341,7 @@ export function createLobbyRoomFixture(
     hostSeat: overrides?.hostSeat ?? 0,
     config,
     optionsSchema: overrides?.optionsSchema ?? mode.options.map((opt) => ({ ...opt })),
-    rulesSummary: overrides?.rulesSummary ?? [...mode.rulesSummary],
+    rulesSummary: overrides?.rulesSummary ?? buildMockRulesSummary(mode, config.options),
     players,
     maxPlayers: 4,
   };
