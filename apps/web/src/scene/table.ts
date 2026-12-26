@@ -299,8 +299,8 @@ export class DominoTable {
     }
 
     if (level === 'medium') {
-      const ambient = new AmbientLight(0xffffff, 0.58);
-      const key = new DirectionalLight(0xfff5e4, 1.15);
+      const ambient = new AmbientLight(0xffffff, 0.78);
+      const key = new DirectionalLight(0xfff5e4, 1.25);
       key.position.set(6, 15, 8);
       key.castShadow = true;
       key.shadow.mapSize.set(512, 512);
@@ -318,8 +318,8 @@ export class DominoTable {
     }
 
     // 'high': warm key light with 1024 PCFSoft shadow map + hemisphere + fill light.
-    const hemi = new HemisphereLight(0xfff8ee, 0x1b4332, 0.55);
-    const key = new DirectionalLight(0xfff2dc, 1.25);
+    const hemi = new HemisphereLight(0xfff8ee, 0x2d6a4f, 0.85);
+    const key = new DirectionalLight(0xfff2dc, 1.35);
     key.position.set(6, 16, 8);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);

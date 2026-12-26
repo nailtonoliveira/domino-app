@@ -10,14 +10,17 @@ export interface AtlasCellUv {
 }
 
 /**
- * Single procedural 512x512 atlas divided into a 4x2 grid of 128x128 cells:
+ * Single procedural 512x256 atlas divided into a 4x2 grid of 128x128 cells:
  * - Cells 0..6: pip faces `0..6`
  * - Cell 7: solid ivory domino body (`#F5F5F5`) with subtle border (`#D4C9B5`)
  */
-export const PIPS_ATLAS_SIZE = 512;
+export const PIPS_ATLAS_WIDTH = 512;
+export const PIPS_ATLAS_HEIGHT = 256;
+/** @deprecated Use `PIPS_ATLAS_WIDTH` / `PIPS_ATLAS_HEIGHT`. Kept for backwards compatibility. */
+export const PIPS_ATLAS_SIZE = PIPS_ATLAS_WIDTH;
 const ATLAS_COLS = 4;
 const ATLAS_ROWS = 2;
-const CELL_PX = PIPS_ATLAS_SIZE / ATLAS_COLS; // 128
+const CELL_PX = PIPS_ATLAS_WIDTH / ATLAS_COLS; // 128 (4*128=512 width, 2*128=256 height)
 
 const IVORY_HEX = '#F5F5F5';
 const BORDER_HEX = '#D4C9B5';
@@ -106,13 +109,14 @@ function drawBodyCell(ctx: CanvasRenderingContext2D, col: number, row: number): 
 export function getAtlasCellUv(cellIndex: Pip | 7): AtlasCellUv {
   const col = cellIndex % ATLAS_COLS;
   const row = Math.floor(cellIndex / ATLAS_COLS);
-  const pad = 1.5 / PIPS_ATLAS_SIZE;
+  const padU = 1.5 / PIPS_ATLAS_WIDTH;
+  const padV = 1.5 / PIPS_ATLAS_HEIGHT;
 
-  const uMin = col / ATLAS_COLS + pad;
-  const uMax = (col + 1) / ATLAS_COLS - pad;
-  // Canvas Y=0 is top (Three.js flipY=true maps top row to V in [0.5, 1.0]).
-  const vMax = 1 - row / ATLAS_ROWS - pad;
-  const vMin = 1 - (row + 1) / ATLAS_ROWS + pad;
+  const uMin = col / ATLAS_COLS + padU;
+  const uMax = (col + 1) / ATLAS_COLS - padU;
+  // Canvas Y=0 is top (Three.js flipY=true maps row 0 [0..128] to V in [0.5, 1.0] and row 1 [128..256] to V in [0.0, 0.5]).
+  const vMax = 1 - row / ATLAS_ROWS - padV;
+  const vMin = 1 - (row + 1) / ATLAS_ROWS + padV;
 
   return { uMin, uMax, vMin, vMax };
 }
@@ -120,11 +124,13 @@ export function getAtlasCellUv(cellIndex: Pip | 7): AtlasCellUv {
 /** Creates the single procedural `CanvasTexture` containing pip faces `0..6` and ivory body cell `7`. */
 export function createPipsAtlasTexture(): CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = PIPS_ATLAS_SIZE;
-  canvas.height = PIPS_ATLAS_SIZE;
+  canvas.width = PIPS_ATLAS_WIDTH;
+  canvas.height = PIPS_ATLAS_HEIGHT;
 
   const ctx = canvas.getContext('2d');
   if (ctx) {
+    ctx.fillStyle = IVORY_HEX;
+    ctx.fillRect(0, 0, PIPS_ATLAS_WIDTH, PIPS_ATLAS_HEIGHT);
     for (let p = 0 as Pip; p <= 6; p = (p + 1) as Pip) {
       const col = p % ATLAS_COLS;
       const row = Math.floor(p / ATLAS_COLS);
