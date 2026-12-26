@@ -7,14 +7,20 @@ import { GameSessionService } from './domain/game-session.js';
 import { LobbyService } from './domain/lobby-service.js';
 import { RoomService } from './domain/room-service.js';
 import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.js';
+import { registerModeRoutes } from './http/modes.js';
 import { registerRoomRoutes } from './http/rooms.js';
 import { registerSecurityHeaders } from './http/security.js';
 import { registerStaticRoutes } from './http/static.js';
 import { RoomCleanupJob } from './infra/cleanup.js';
 import { InMemoryRepository } from './infra/memory.js';
+import { InMemoryModeRepository } from './infra/mode-memory.js';
+import type { ModeRepository } from './infra/mode-repository.js';
+import { SqliteModeRepository } from './infra/mode-sqlite.js';
 import type { Clock } from './infra/rate-limiter.js';
 import type { PlayerRecord, Repository, RoomRecord } from './infra/repository.js';
 import { RealScheduler, type Scheduler } from './infra/scheduler.js';
+import { seedDefaultModes } from './infra/seed-modes.js';
+import { SqliteRepository } from './infra/sqlite.js';
 import { ConnectionRegistry } from './ws/connection-registry.js';
 import {
   DEFAULT_HELLO_TIMEOUT_MS,
@@ -47,6 +53,7 @@ export interface BuildServerOptions {
   logger?: boolean | { level: string; stream?: NodeJS.WritableStream };
   metrics?: HealthMetricsProvider;
   repo?: Repository;
+  modeRepository?: ModeRepository;
   clock?: Clock;
   scheduler?: Scheduler;
   roomService?: RoomService;
@@ -68,6 +75,7 @@ export interface BuildServerOptions {
 
 export interface BuildAppOptions {
   logger?: boolean | { level: string; stream?: NodeJS.WritableStream };
+  modeRepository?: ModeRepository;
 }
 
 /** Builds and configures the Fastify server instance from a validated ServerConfig. */
@@ -98,6 +106,12 @@ export async function buildServer(
   const scheduler = options.scheduler ?? new RealScheduler(options.clock);
   const clock = options.clock ?? (() => scheduler.now());
   const repo = options.repo ?? new InMemoryRepository();
+  const modeRepository =
+    options.modeRepository ??
+    (repo instanceof SqliteRepository
+      ? new SqliteModeRepository(repo)
+      : new InMemoryModeRepository());
+  await seedDefaultModes(modeRepository, clock());
   const connections = options.connections ?? new ConnectionRegistry();
   const roomService = options.roomService ?? new RoomService({ repo, clock });
   const chatService =
@@ -179,6 +193,7 @@ export async function buildServer(
 
   registerSecurityHeaders(app);
   registerHealthRoutes(app, metrics);
+  registerModeRoutes(app, modeRepository);
   registerRoomRoutes(app, roomService);
   registerWsGateway(app, {
     repo,
