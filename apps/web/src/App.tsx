@@ -4,9 +4,10 @@ import { useEffect, useMemo } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
 import { parseRouteParams } from './app/router';
 import { type AppState, appStore, useAppStore } from './app/store';
-import { PT_BR, formatMessage } from './i18n/pt-BR';
+import { PT_BR } from './i18n/pt-BR';
 import { createGameClient } from './net/client';
 import type { GameClient } from './net/types';
+import { GameScreen } from './ui/screens/GameScreen';
 import { HomeScreen } from './ui/screens/HomeScreen';
 import { LobbyScreen } from './ui/screens/LobbyScreen';
 
@@ -22,7 +23,6 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
 
   const screen = useAppStore((s) => s.screen, store);
   const connection = useAppStore((s) => s.connection, store);
-  const game = useAppStore((s) => s.game, store);
   const errorBanner = useAppStore((s) => s.errorBanner, store);
 
   useEffect(() => {
@@ -47,12 +47,8 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
     };
   }, [client, store]);
 
-  const handleLeaveRoom = (): void => {
-    client.disconnect(true);
-    store.getState().resetSession();
-  };
-
   const connectionLabel = PT_BR.connection[connection];
+  const isGameScreen = screen === 'game';
 
   return (
     <div class="app-shell">
@@ -69,15 +65,21 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
         </div>
       ) : null}
 
-      <header class="app-banner app-banner--info">
-        <span>{PT_BR.app.title}</span>
-        <span>
-          {routeParams.isMockMode ? `${PT_BR.app.mockBadge} · ` : ''}
-          {connectionLabel}
-        </span>
-      </header>
+      {!isGameScreen ? (
+        <header class="app-banner app-banner--info">
+          <span>{PT_BR.app.title}</span>
+          <span>
+            {routeParams.isMockMode ? `${PT_BR.app.mockBadge} · ` : ''}
+            {connectionLabel}
+          </span>
+        </header>
+      ) : null}
 
-      <main class={`app-main${screen === 'home' ? ' app-main--centered' : ''}`}>
+      <main
+        class={`app-main${screen === 'home' ? ' app-main--centered' : ''}${
+          isGameScreen ? ' app-main--game' : ''
+        }`}
+      >
         {screen === 'home' ? (
           <HomeScreen
             client={client}
@@ -89,30 +91,12 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
 
         {screen === 'lobby' ? <LobbyScreen client={client} store={store} /> : null}
 
-        {screen === 'game' ? (
-          <section class="app-card" aria-label={PT_BR.game.screenTitle}>
-            <h1 style={{ margin: '0 0 var(--space-2)', fontSize: 'var(--text-lg)' }}>
-              {PT_BR.game.screenTitle}
-            </h1>
-            <p style={{ margin: '0 0 var(--space-2)', color: 'var(--color-text-muted)' }}>
-              {formatMessage(PT_BR.game.roundLabel, { round: game?.round ?? 1 })} ·{' '}
-              {formatMessage(PT_BR.game.targetLabel, { target: game?.targetPoints ?? 100 })}
-            </p>
-            <p style={{ margin: '0 0 var(--space-4)', fontSize: 'var(--text-sm)' }}>
-              {game && game.turnSeat === game.mySeat
-                ? PT_BR.game.yourTurn
-                : PT_BR.game.screenTitle}
-            </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-              <button
-                type="button"
-                class="app-btn touch-target"
-                onClick={handleLeaveRoom}
-              >
-                {PT_BR.common.leave}
-              </button>
-            </div>
-          </section>
+        {isGameScreen ? (
+          <GameScreen
+            client={client}
+            store={store}
+            showFps={routeParams.showFps}
+          />
         ) : null}
       </main>
     </div>
