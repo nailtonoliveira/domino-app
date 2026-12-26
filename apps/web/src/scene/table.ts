@@ -1,8 +1,11 @@
 import {
   AmbientLight,
   BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
   CanvasTexture,
   DirectionalLight,
+  Float32BufferAttribute,
   Group,
   HemisphereLight,
   Light,
@@ -118,8 +121,8 @@ export class DominoTable {
   private readonly feltTexture: CanvasTexture;
   private readonly feltGeometry: PlaneGeometry;
   private readonly feltMesh: Mesh;
-  private readonly rimGeometries: BoxGeometry[] = [];
-  private readonly rimMeshes: Mesh[] = [];
+  private readonly rimGeometry: BufferGeometry;
+  private readonly rimMesh: Mesh;
   private readonly lights: Light[] = [];
 
   private feltMaterial: Material;
@@ -142,7 +145,9 @@ export class DominoTable {
     this.group.add(this.feltMesh);
 
     this.rimMaterial = createRimMaterial(this.quality);
-    this.buildWoodenRim();
+    const rim = this.buildWoodenRim();
+    this.rimGeometry = rim.geometry;
+    this.rimMesh = rim.mesh;
     this.applyQuality(this.quality, true);
   }
 
@@ -167,27 +172,23 @@ export class DominoTable {
     this.feltMaterial.dispose();
     this.feltTexture.dispose();
 
-    for (const geo of this.rimGeometries) {
-      geo.dispose();
-    }
-    this.rimGeometries.length = 0;
+    this.rimGeometry.dispose();
     this.rimMaterial.dispose();
     this.group.clear();
   }
 
-  private buildWoodenRim(): void {
+  private buildWoodenRim(): { geometry: BufferGeometry; mesh: Mesh } {
     const rimThickness = 0.55;
     const rimHeight = 0.42;
     const rimY = rimHeight * 0.5 - 0.14;
 
-    const specs: Array<{ w: number; h: number; d: number; x: number; z: number; name: string }> = [
+    const specs: Array<{ w: number; h: number; d: number; x: number; z: number }> = [
       {
         w: this.width + rimThickness * 2,
         h: rimHeight,
         d: rimThickness,
         x: 0,
         z: -(this.depth / 2 + rimThickness / 2),
-        name: 'rim-north',
       },
       {
         w: this.width + rimThickness * 2,
@@ -195,7 +196,6 @@ export class DominoTable {
         d: rimThickness,
         x: 0,
         z: this.depth / 2 + rimThickness / 2,
-        name: 'rim-south',
       },
       {
         w: rimThickness,
@@ -203,7 +203,6 @@ export class DominoTable {
         d: this.depth,
         x: -(this.width / 2 + rimThickness / 2),
         z: 0,
-        name: 'rim-west',
       },
       {
         w: rimThickness,
@@ -211,19 +210,49 @@ export class DominoTable {
         d: this.depth,
         x: this.width / 2 + rimThickness / 2,
         z: 0,
-        name: 'rim-east',
       },
     ];
 
+    const parts: BufferGeometry[] = [];
+    let totalVertices = 0;
     for (const spec of specs) {
-      const geo = new BoxGeometry(spec.w, spec.h, spec.d);
-      const mesh = new Mesh(geo, this.rimMaterial);
-      mesh.name = spec.name;
-      mesh.position.set(spec.x, rimY, spec.z);
-      this.rimGeometries.push(geo);
-      this.rimMeshes.push(mesh);
-      this.group.add(mesh);
+      const raw = new BoxGeometry(spec.w, spec.h, spec.d);
+      raw.translate(spec.x, rimY, spec.z);
+      const part = raw.index ? raw.toNonIndexed() : raw;
+      if (part !== raw) {
+        raw.dispose();
+      }
+      totalVertices += (part.getAttribute('position') as BufferAttribute).count;
+      parts.push(part);
     }
+
+    const positions = new Float32Array(totalVertices * 3);
+    const normals = new Float32Array(totalVertices * 3);
+    const uvs = new Float32Array(totalVertices * 2);
+
+    let vertexOffset = 0;
+    for (const part of parts) {
+      const pos = part.getAttribute('position') as BufferAttribute;
+      const norm = part.getAttribute('normal') as BufferAttribute;
+      const uv = part.getAttribute('uv') as BufferAttribute;
+      positions.set(pos.array as Float32Array, vertexOffset * 3);
+      normals.set(norm.array as Float32Array, vertexOffset * 3);
+      uvs.set(uv.array as Float32Array, vertexOffset * 2);
+      vertexOffset += pos.count;
+      part.dispose();
+    }
+
+    // Merge all 4 rim borders into 1 mesh to keep table draw calls at 2 (felt + rim).
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new Float32BufferAttribute(normals, 3));
+    geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
+    geometry.computeBoundingSphere();
+
+    const mesh = new Mesh(geometry, this.rimMaterial);
+    mesh.name = 'table-rim';
+    this.group.add(mesh);
+    return { geometry, mesh };
   }
 
   private applyQuality(level: QualityLevel, initial: boolean): void {
@@ -233,19 +262,15 @@ export class DominoTable {
       this.feltMaterial = createFeltMaterial(this.feltTexture, level);
       this.rimMaterial = createRimMaterial(level);
       this.feltMesh.material = this.feltMaterial;
-      for (const mesh of this.rimMeshes) {
-        mesh.material = this.rimMaterial;
-      }
+      this.rimMesh.material = this.rimMaterial;
       oldFeltMat.dispose();
       oldRimMat.dispose();
     }
 
     const receiveShadows = level !== 'low';
     this.feltMesh.receiveShadow = receiveShadows;
-    for (const mesh of this.rimMeshes) {
-      mesh.receiveShadow = receiveShadows;
-      mesh.castShadow = receiveShadows;
-    }
+    this.rimMesh.receiveShadow = receiveShadows;
+    this.rimMesh.castShadow = false;
 
     this.rebuildLights(level);
   }
