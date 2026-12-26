@@ -2,6 +2,7 @@ import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type ServerConfig } from './config.js';
 import { ChatService } from './domain/chat-service.js';
+import { GameSessionService } from './domain/game-session.js';
 import { LobbyService } from './domain/lobby-service.js';
 import { RoomService } from './domain/room-service.js';
 import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.js';
@@ -48,7 +49,9 @@ export interface BuildServerOptions {
   scheduler?: Scheduler;
   roomService?: RoomService;
   lobbyService?: LobbyService;
+  gameSessionService?: GameSessionService;
   chatService?: ChatService;
+  seedGenerator?: () => number;
   onStartGame?: (room: RoomRecord, players: PlayerRecord[]) => Promise<void> | void;
   connections?: ConnectionRegistry;
   wsHandlers?: WsMessageHandlers;
@@ -99,6 +102,20 @@ export async function buildServer(
       connections,
       clock,
     });
+  const gameSessionService =
+    options.gameSessionService ??
+    new GameSessionService({
+      repo,
+      connections,
+      scheduler,
+      config,
+      ...(options.seedGenerator ? { seedGenerator: options.seedGenerator } : {}),
+      onRoomDeleted: (roomCode) => {
+        chatService.cleanupRoom(roomCode);
+      },
+    });
+  await gameSessionService.restoreSessions();
+
   const lobbyService =
     options.lobbyService ??
     new LobbyService({
@@ -106,9 +123,13 @@ export async function buildServer(
       connections,
       scheduler,
       config,
-      onStartGame: options.onStartGame,
+      onStartGame:
+        options.onStartGame ??
+        ((room, players) => gameSessionService.startGame(room, players)),
+      onPlayingLeave: (ctx, room) => gameSessionService.handleLeavePlaying(ctx, room),
       onRoomDeleted: (roomCode) => {
         chatService.cleanupRoom(roomCode);
+        gameSessionService.cleanupRoom(roomCode);
       },
     });
   const wsMaxPayloadBytes = options.wsMaxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
@@ -117,6 +138,11 @@ export async function buildServer(
     setConfig: (ctx, msg) => lobbyService.handleSetConfig(ctx, msg),
     swapSeats: (ctx, msg) => lobbyService.handleSwapSeats(ctx, msg),
     start: (ctx) => lobbyService.handleStart(ctx),
+    play: (ctx, msg) => gameSessionService.handlePlay(ctx, msg),
+    draw: (ctx) => gameSessionService.handleDraw(ctx),
+    pass: (ctx) => gameSessionService.handlePass(ctx),
+    nextRound: (ctx) => gameSessionService.handleNextRound(ctx),
+    rematch: (ctx) => gameSessionService.handleRematch(ctx),
     leave: (ctx) => lobbyService.handleLeave(ctx),
     chat: (ctx, msg) => chatService.handleChat(ctx, msg),
   };
@@ -156,12 +182,40 @@ export async function buildServer(
     scheduler,
     clock,
     handlers: wsHandlers,
-    onConnect: options.onWsConnect ?? ((ctx) => lobbyService.handleConnect(ctx)),
-    onDisconnect: options.onWsDisconnect ?? ((ctx) => lobbyService.handleDisconnect(ctx)),
+    onConnect:
+      options.onWsConnect ??
+      (async (ctx) => {
+        const room = await repo.getRoom(ctx.roomCode);
+        if (!room) {
+          return;
+        }
+        if (room.status === 'lobby') {
+          await lobbyService.handleConnect(ctx);
+          return;
+        }
+        await gameSessionService.handleConnect(ctx);
+      }),
+    onDisconnect:
+      options.onWsDisconnect ??
+      (async (ctx) => {
+        const room = await repo.getRoom(ctx.roomCode);
+        if (!room) {
+          return;
+        }
+        if (room.status === 'lobby') {
+          await lobbyService.handleDisconnect(ctx);
+          return;
+        }
+        await gameSessionService.handleDisconnect(ctx);
+      }),
     helloTimeoutMs: options.wsHelloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS,
     maxPayloadBytes: wsMaxPayloadBytes,
   });
   registerStaticRoutes(app, config.staticDir);
+
+  app.addHook('onClose', async () => {
+    gameSessionService.dispose();
+  });
 
   return app;
 }

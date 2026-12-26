@@ -1,24 +1,22 @@
 import {
   GameConfigSchema,
-  MAX_PLAYERS,
-  PROTOCOL_VERSION,
   WS_ERROR_CODES,
   type RoomCode,
   type RoomMessage,
-  type RoomPlayer,
   type SetConfigMessage,
   type SwapSeatsMessage,
 } from '@domino/protocol';
-import { deriveHandSize, validateConfig, type GameConfig, type Seat } from '@domino/rules';
+import { deriveHandSize, validateConfig, type GameConfig } from '@domino/rules';
 import type { ServerConfig } from '../config.js';
 import type { PlayerRecord, Repository, RoomRecord } from '../infra/repository.js';
 import type { Scheduler, TimerHandle } from '../infra/scheduler.js';
+import type { ConnectionRegistry } from '../ws/connection-registry.js';
+import { WsActionError, type AuthenticatedContext } from '../ws/gateway.js';
 import {
-  WS_READY_STATE_CONNECTING,
-  WS_READY_STATE_OPEN,
-  type ConnectionRegistry,
-} from '../ws/connection-registry.js';
-import { WS_CLOSE_CODES, WsActionError, type AuthenticatedContext } from '../ws/gateway.js';
+  buildRoomSnapshot,
+  closeConnectionCleanly,
+  pickNextHost,
+} from './room-snapshot.js';
 
 /** Configuration and hooks for `LobbyService`. */
 export interface LobbyServiceOptions {
@@ -29,18 +27,6 @@ export interface LobbyServiceOptions {
   onStartGame?: (room: RoomRecord, players: PlayerRecord[]) => Promise<void> | void;
   onRoomDeleted?: (roomCode: RoomCode) => Promise<void> | void;
   onPlayingLeave?: (ctx: AuthenticatedContext, room: RoomRecord) => Promise<void> | void;
-}
-
-function teamForSeat(teamMode: GameConfig['teamMode'], seat: Seat): number | null {
-  if (teamMode !== 'pairs') {
-    return null;
-  }
-  return seat % 2 === 0 ? 0 : 1;
-}
-
-function pickNextHost(players: readonly PlayerRecord[]): PlayerRecord | undefined {
-  const sorted = [...players].sort((a, b) => a.seat - b.seat);
-  return sorted.find((player) => player.connected) ?? sorted[0];
 }
 
 function mergeUpdatedConfig(current: GameConfig, patch: SetConfigMessage['config']): GameConfig {
@@ -102,24 +88,7 @@ export class LobbyService {
 
   /** Builds a public `RoomMessage` snapshot sorted by seat without any secrets. */
   toRoomSnapshot(room: RoomRecord, players: readonly PlayerRecord[]): RoomMessage {
-    const sortedPlayers = [...players].sort((a, b) => a.seat - b.seat);
-    const roomPlayers: RoomPlayer[] = sortedPlayers.map((player) => ({
-      seat: player.seat,
-      nickname: player.nickname,
-      connected: player.connected,
-      team: teamForSeat(room.config.teamMode, player.seat),
-    }));
-
-    return {
-      v: PROTOCOL_VERSION,
-      t: 'room',
-      code: room.code,
-      status: room.status,
-      hostSeat: room.hostSeat,
-      config: structuredClone(room.config),
-      players: roomPlayers,
-      maxPlayers: MAX_PLAYERS,
-    };
+    return buildRoomSnapshot(room, players);
   }
 
   /** Broadcasts the current `room` snapshot to all connected players in `roomCode`. */
@@ -261,7 +230,7 @@ export class LobbyService {
 
     const room = await this.repo.getRoom(ctx.roomCode);
     if (!room) {
-      this.closeConnectionCleanly(ctx);
+      closeConnectionCleanly(this.connections, ctx);
       return;
     }
 
@@ -270,12 +239,12 @@ export class LobbyService {
         await this.onPlayingLeave(ctx, room);
         return;
       }
-      this.closeConnectionCleanly(ctx);
+      closeConnectionCleanly(this.connections, ctx);
       return;
     }
 
     await this.repo.removePlayerByTokenHash(ctx.tokenHash);
-    this.closeConnectionCleanly(ctx);
+    closeConnectionCleanly(this.connections, ctx);
 
     const remaining = await this.repo.getPlayersByRoom(ctx.roomCode);
     if (remaining.length === 0) {
@@ -351,20 +320,6 @@ export class LobbyService {
       throw new WsActionError(WS_ERROR_CODES.NOT_HOST, 'Only the host can perform this action');
     }
     return room;
-  }
-
-  private closeConnectionCleanly(ctx: AuthenticatedContext): void {
-    this.connections.unregister(ctx.roomCode, ctx.seat, ctx.connection);
-    try {
-      if (
-        ctx.connection.socket.readyState === WS_READY_STATE_OPEN ||
-        ctx.connection.socket.readyState === WS_READY_STATE_CONNECTING
-      ) {
-        ctx.connection.socket.close(WS_CLOSE_CODES.NORMAL, 'LEFT_ROOM');
-      }
-    } catch {
-      // Ignore socket close errors on already-closing connections.
-    }
   }
 
   private scheduleHostMigration(roomCode: RoomCode): void {

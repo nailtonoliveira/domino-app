@@ -7,6 +7,7 @@ export {
   type ChatServiceOptions,
 } from './domain/chat-service.js';
 export { AppError } from './domain/errors.js';
+export { GameSessionService, type GameSessionServiceOptions } from './domain/game-session.js';
 export { LobbyService, type LobbyServiceOptions } from './domain/lobby-service.js';
 export { RoomService, type RoomServiceOptions } from './domain/room-service.js';
 export {

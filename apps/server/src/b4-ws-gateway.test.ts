@@ -568,6 +568,7 @@ describe('B4 WebSocket Gateway, Scheduler, and ConnectionRegistry', () => {
           draw: () => {
             throw new WsActionError('CANNOT_DRAW', 'Drawing is disabled');
           },
+          pass: undefined,
         },
       },
     );
