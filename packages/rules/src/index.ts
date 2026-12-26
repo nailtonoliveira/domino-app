@@ -36,6 +36,21 @@ export {
   deriveHandSize,
   validateConfig,
 } from './config.js';
+export {
+  emptyBoard,
+  endValue,
+  getBoardEnds,
+  legalPlays,
+  placePiece,
+  type PlacePieceResult,
+} from './board.js';
+export {
+  handTotal,
+  resolveBlocked,
+  resolveDomino,
+  roundToNearest5,
+  scoreAfterPlay,
+} from './scoring.js';
 
 export function createGame(
   _seatsPresent: Seat[],
