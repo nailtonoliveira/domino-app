@@ -1,17 +1,15 @@
 import {
   CreateRoomRequestSchema,
-  GameConfigSchema,
   HTTP_ERROR_CODES,
   JoinRoomRequestSchema,
   MAX_PLAYERS,
   RoomCodeSchema,
   type CreateRoomResponse,
   type JoinRoomResponse,
-  type PartialGameConfig,
   type PublicRoomInfo,
   type RoomCode,
 } from '@domino/protocol';
-import { DEFAULT_GAME_CONFIG, deriveHandSize, type GameConfig } from '@domino/rules';
+import { applyOptions, DEFAULT_AIDS_CONFIG, type AidsConfig } from '@domino/rules';
 import {
   generateRoomCode,
   generateToken,
@@ -20,6 +18,7 @@ import {
   verifyPassword,
 } from '../infra/crypto.js';
 import { RoomCodeExistsError } from '../infra/memory.js';
+import type { ModeRepository } from '../infra/mode-repository.js';
 import {
   CREATE_ROOM_RATE_LIMIT,
   JOIN_ROOM_RATE_LIMIT,
@@ -29,12 +28,20 @@ import {
 } from '../infra/rate-limiter.js';
 import type { Repository } from '../infra/repository.js';
 import { AppError } from './errors.js';
+import {
+  deriveLegacyGameConfig,
+  extractDefaultOptions,
+  findActivePublishedMode,
+  mergeRoomOptions,
+  toOptionErrorDetails,
+} from './room-snapshot.js';
 
 const MAX_CODE_GENERATION_ATTEMPTS = 10;
 
 /** Dependencies and optional overrides for `RoomService`. */
 export interface RoomServiceOptions {
   repo: Repository;
+  modeRepository: ModeRepository;
   clock?: Clock;
   generateCode?: () => RoomCode;
   createRateLimiter?: SlidingWindowRateLimiter;
@@ -51,35 +58,10 @@ function formatZodError(issues: { path: (string | number)[]; message: string }[]
   return `${prefix}${first.message}`;
 }
 
-function mergeRoomConfig(partial?: PartialGameConfig): GameConfig {
-  if (!partial) {
-    return structuredClone(DEFAULT_GAME_CONFIG);
-  }
-
-  const drawEnabled = partial.drawEnabled ?? DEFAULT_GAME_CONFIG.drawEnabled;
-  const handSize =
-    partial.handSize ??
-    (partial.drawEnabled !== undefined
-      ? deriveHandSize(partial.drawEnabled)
-      : DEFAULT_GAME_CONFIG.handSize);
-
-  const merged: GameConfig = {
-    ...DEFAULT_GAME_CONFIG,
-    ...partial,
-    drawEnabled,
-    handSize,
-    aids: {
-      ...DEFAULT_GAME_CONFIG.aids,
-      ...partial.aids,
-    },
-  };
-
-  return GameConfigSchema.parse(merged);
-}
-
 /** Domain service handling room creation, public metadata lookup, and atomic joins. */
 export class RoomService {
   private readonly repo: Repository;
+  private readonly modeRepository: ModeRepository;
   private readonly clock: Clock;
   private readonly generateCode: () => RoomCode;
   private readonly createRateLimiter: SlidingWindowRateLimiter;
@@ -88,6 +70,7 @@ export class RoomService {
 
   constructor(options: RoomServiceOptions) {
     this.repo = options.repo;
+    this.modeRepository = options.modeRepository;
     this.clock = options.clock ?? Date.now;
     this.generateCode = options.generateCode ?? generateRoomCode;
     this.createRateLimiter =
@@ -110,7 +93,7 @@ export class RoomService {
       });
   }
 
-  /** Creates a new room in `lobby` status and registers the host at seat 0. */
+  /** Creates a new room in `lobby` status pinned to `(modeId, publishedVersion)` and registers host at seat 0. */
   async createRoom(input: unknown, clientIp: string): Promise<CreateRoomResponse> {
     const parsed = CreateRoomRequestSchema.safeParse(input ?? {});
     if (!parsed.success) {
@@ -126,7 +109,50 @@ export class RoomService {
       );
     }
 
-    const config = mergeRoomConfig(parsed.data.config);
+    const activeMode = await findActivePublishedMode(this.modeRepository, parsed.data.modeId);
+    if (!activeMode) {
+      throw new AppError(
+        HTTP_ERROR_CODES.MODE_NOT_FOUND,
+        `Game mode "${parsed.data.modeId}" was not found`,
+      );
+    }
+
+    const { mode, version } = activeMode;
+    const candidateOptions = mergeRoomOptions(
+      extractDefaultOptions(version.ruleSet),
+      parsed.data.options,
+    );
+    const applied = applyOptions(version.ruleSet, candidateOptions);
+    if (!applied.ok) {
+      throw new AppError(
+        HTTP_ERROR_CODES.INVALID_OPTIONS,
+        applied.errors[0]?.message ?? 'Invalid room options',
+        undefined,
+        toOptionErrorDetails(applied.errors),
+      );
+    }
+
+    const teamMode = parsed.data.teamMode ?? applied.ruleSet.players.teamModes[0];
+    if (!teamMode || !applied.ruleSet.players.teamModes.includes(teamMode)) {
+      throw new AppError(
+        HTTP_ERROR_CODES.INVALID_OPTIONS,
+        `Team mode "${String(teamMode)}" is not supported by mode "${mode.id}"`,
+        undefined,
+        [
+          {
+            key: 'teamMode',
+            reason: `Supported team modes: ${applied.ruleSet.players.teamModes.join(', ')}`,
+          },
+        ],
+      );
+    }
+
+    const aids: AidsConfig = {
+      ...DEFAULT_AIDS_CONFIG,
+      ...(parsed.data.aids ?? {}),
+    };
+    const config = deriveLegacyGameConfig(applied.ruleSet, teamMode, aids);
+
     const passwordHash =
       parsed.data.password !== undefined ? await hashPassword(parsed.data.password) : null;
 
@@ -141,6 +167,9 @@ export class RoomService {
           status: 'lobby',
           hostSeat: 0,
           passwordHash,
+          modeId: mode.id,
+          modeVersion: version.version,
+          options: candidateOptions,
           config,
           now,
         });
@@ -182,7 +211,7 @@ export class RoomService {
     };
   }
 
-  /** Returns public metadata for an existing room without exposing secrets. */
+  /** Returns public metadata for an existing room without exposing secrets or RuleSets. */
   async getRoomMeta(rawCode: string): Promise<PublicRoomInfo> {
     const parsedCode = RoomCodeSchema.safeParse(rawCode);
     if (!parsedCode.success) {
@@ -194,7 +223,11 @@ export class RoomService {
       throw new AppError(HTTP_ERROR_CODES.ROOM_NOT_FOUND, 'Room not found');
     }
 
-    const players = await this.repo.getPlayersByRoom(room.code);
+    const [players, mode] = await Promise.all([
+      this.repo.getPlayersByRoom(room.code),
+      room.modeId ? this.modeRepository.getMode(room.modeId) : Promise.resolve(null),
+    ]);
+
     return {
       code: room.code,
       exists: true,
@@ -202,6 +235,7 @@ export class RoomService {
       players: players.length,
       maxPlayers: MAX_PLAYERS,
       status: room.status,
+      modeName: mode?.name ?? room.modeId ?? 'Cinco Pontos',
     };
   }
 

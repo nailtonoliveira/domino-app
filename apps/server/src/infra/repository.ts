@@ -1,4 +1,4 @@
-import type { RoomCode, RoomStatus } from '@domino/protocol';
+import type { ModeId, RoomCode, RoomOptionValues, RoomStatus } from '@domino/protocol';
 import type { GameConfig, GameState, Seat } from '@domino/rules';
 
 /** Persisted room metadata and configuration. */
@@ -7,6 +7,9 @@ export interface RoomRecord {
   status: RoomStatus;
   hostSeat: Seat;
   passwordHash: string | null;
+  modeId: ModeId | null;
+  modeVersion: number | null;
+  options: RoomOptionValues | null;
   config: GameConfig;
   createdAt: number;
   updatedAt: number;
@@ -47,6 +50,9 @@ export interface CreateRoomInput {
   status: RoomStatus;
   hostSeat: Seat;
   passwordHash: string | null;
+  modeId?: ModeId | null;
+  modeVersion?: number | null;
+  options?: RoomOptionValues | null;
   config: GameConfig;
   now: number;
 }
@@ -56,6 +62,9 @@ export interface UpdateRoomPatch {
   status?: RoomStatus;
   hostSeat?: Seat;
   passwordHash?: string | null;
+  modeId?: ModeId | null;
+  modeVersion?: number | null;
+  options?: RoomOptionValues | null;
   config?: GameConfig;
   updatedAt: number;
   lastActivityAt?: number;

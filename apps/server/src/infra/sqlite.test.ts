@@ -79,6 +79,9 @@ describe('SqliteRepository disk persistence & migrations', () => {
         status: 'playing',
         hostSeat: 0,
         passwordHash: 'scrypt$salt$hash',
+        modeId: 'cinco-pontos-familia',
+        modeVersion: 1,
+        options: { bucho: false, compra: true, meta: '150' },
         config: structuredClone(DEFAULT_GAME_CONFIG),
         now: 1000,
       });
@@ -141,6 +144,9 @@ describe('SqliteRepository disk persistence & migrations', () => {
       expect(room?.status).toBe('playing');
       expect(room?.hostSeat).toBe(1);
       expect(room?.passwordHash).toBe('scrypt$salt$hash');
+      expect(room?.modeId).toBe('cinco-pontos-familia');
+      expect(room?.modeVersion).toBe(1);
+      expect(room?.options).toEqual({ bucho: false, compra: true, meta: '150' });
 
       const players = await repo2.getPlayersByRoom(code);
       expect(players.map((p) => ({ seat: p.seat, nickname: p.nickname, connected: p.connected }))).toEqual([

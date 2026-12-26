@@ -113,7 +113,8 @@ export async function buildServer(
       : new InMemoryModeRepository());
   await seedDefaultModes(modeRepository, clock());
   const connections = options.connections ?? new ConnectionRegistry();
-  const roomService = options.roomService ?? new RoomService({ repo, clock });
+  const roomService =
+    options.roomService ?? new RoomService({ repo, modeRepository, clock });
   const chatService =
     options.chatService ??
     new ChatService({
@@ -139,6 +140,7 @@ export async function buildServer(
     options.lobbyService ??
     new LobbyService({
       repo,
+      modeRepository,
       connections,
       scheduler,
       config,

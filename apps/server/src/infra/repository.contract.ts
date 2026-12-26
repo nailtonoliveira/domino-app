@@ -365,5 +365,59 @@ export function runRepositoryContractTests(
       expect(await repo.getGameSnapshot(roomB)).not.toBeNull();
       expect(await repo.getChatMessages(roomB)).toHaveLength(1);
     });
+
+    it('persists modeId, modeVersion, and options with isolation on create and update', async () => {
+      const code = 'MODE22' as RoomCode;
+      const initialOptions = { bucho: true, compra: false, meta: '150' };
+
+      const created = await repo.createRoom({
+        code,
+        status: 'lobby',
+        hostSeat: 0,
+        passwordHash: null,
+        modeId: 'cinco-pontos-familia',
+        modeVersion: 1,
+        options: initialOptions,
+        config: structuredClone(DEFAULT_GAME_CONFIG),
+        now: 1000,
+      });
+
+      initialOptions.meta = '999';
+      expect(created.modeId).toBe('cinco-pontos-familia');
+      expect(created.modeVersion).toBe(1);
+      expect(created.options).toEqual({ bucho: true, compra: false, meta: '150' });
+
+      const fetched = await repo.getRoom(code);
+      expect(fetched?.modeId).toBe('cinco-pontos-familia');
+      expect(fetched?.modeVersion).toBe(1);
+      expect(fetched?.options).toEqual({ bucho: true, compra: false, meta: '150' });
+
+      // Patching unrelated fields preserves modeId, modeVersion, options
+      const touched = await repo.updateRoom(code, {
+        updatedAt: 1500,
+        lastActivityAt: 1500,
+      });
+      expect(touched?.modeId).toBe('cinco-pontos-familia');
+      expect(touched?.modeVersion).toBe(1);
+      expect(touched?.options).toEqual({ bucho: true, compra: false, meta: '150' });
+
+      const nextOptions = { compra: true, meta: '200' };
+      const updated = await repo.updateRoom(code, {
+        modeId: 'cinco-pontos-mvp',
+        modeVersion: 2,
+        options: nextOptions,
+        updatedAt: 2000,
+      });
+      nextOptions.meta = '50';
+
+      expect(updated?.modeId).toBe('cinco-pontos-mvp');
+      expect(updated?.modeVersion).toBe(2);
+      expect(updated?.options).toEqual({ compra: true, meta: '200' });
+
+      const reloaded = await repo.getRoom(code);
+      expect(reloaded?.modeId).toBe('cinco-pontos-mvp');
+      expect(reloaded?.modeVersion).toBe(2);
+      expect(reloaded?.options).toEqual({ compra: true, meta: '200' });
+    });
   });
 }
