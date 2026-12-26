@@ -1,0 +1,23 @@
+{
+  "name": "@domino/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@domino/protocol": "*",
+    "@domino/rules": "*",
+    "preact": "^10.25.0",
+    "three": "^0.172.0",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.9.0",
+    "@types/three": "^0.172.0",
+    "vite": "^6.0.0"
+  }
+}
