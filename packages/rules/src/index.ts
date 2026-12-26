@@ -56,6 +56,18 @@ export {
   scorePlayV2,
 } from './scoring-v2.js';
 export {
+  accumulateBonusTotals,
+  getSideIndex,
+  getTeamIndex,
+  initialPassChainState,
+  resolveBonusesOnPlay,
+  resolvePassChainOnBlock,
+  resolvePassChainOnPass,
+  type BonusAward,
+  type BonusStepResult,
+  type PassChainState,
+} from './bonuses.js';
+export {
   applyAction,
   createGame,
   endGameByAbandon,
