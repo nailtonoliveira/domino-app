@@ -122,3 +122,4 @@ export {
   type PresetModeId,
 } from './ruleset/presets.js';
 export { describeRuleSet } from './ruleset/describe.js';
+export { simulate, type SimulateOptions } from './simulate.js';
