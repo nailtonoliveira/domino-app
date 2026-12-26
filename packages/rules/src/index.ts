@@ -88,3 +88,11 @@ export {
 } from './ruleset/schema.js';
 export { ALLOWED_OPTION_PATHS, isAllowedOptionPath } from './ruleset/paths.js';
 export { applyOptions } from './ruleset/options.js';
+export {
+  PRESET_CINCO_PONTOS_FAMILIA,
+  PRESET_CINCO_PONTOS_MVP,
+  PRESET_MODE_IDS,
+  PRESET_RULESETS,
+  getPresetRuleSet,
+  type PresetModeId,
+} from './ruleset/presets.js';
