@@ -74,6 +74,20 @@ export {
   getLegalActions,
   startNextRound,
 } from './game.js';
+export {
+  applyActionV2,
+  createGameV2,
+  endGameByAbandonV2,
+  getLegalActionsV2,
+  startNextRoundV2,
+  type ActionV2,
+  type ApplyActionResultV2,
+  type GameEventV2,
+  type GameStateV2,
+  type LegalActionsV2,
+  type OpeningConstraint,
+  type StateTransitionV2,
+} from './game-v2.js';
 export { projectView } from './view.js';
 export { suggestBestMove } from './suggest.js';
 export * from './ruleset/limits.js';
