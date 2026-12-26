@@ -30,6 +30,19 @@ export {
   type PlacePieceResult,
 } from './board.js';
 export {
+  emptyBoardV2,
+  getArmExposedPip,
+  getEndsSum,
+  getLockedArms,
+  getOpenEnds,
+  legalPlaysV2,
+  placeOnBoardV2,
+  toBoardView,
+  type BoardStateV2,
+  type LegalPlayV2,
+  type PlaceOnBoardV2Result,
+} from './board-v2.js';
+export {
   handTotal,
   resolveBlocked,
   resolveDomino,
