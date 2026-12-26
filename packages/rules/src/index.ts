@@ -45,3 +45,13 @@ export {
 } from './game.js';
 export { projectView } from './view.js';
 export { suggestBestMove } from './suggest.js';
+export * from './ruleset/limits.js';
+export {
+  ArmSchema,
+  BindSchema,
+  PieceIdSchema,
+  RoomOptionDefSchema,
+  RoundingModeSchema,
+  RuleSetSchema,
+  validateRuleSet,
+} from './ruleset/schema.js';
