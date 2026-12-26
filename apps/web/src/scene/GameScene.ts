@@ -17,12 +17,12 @@ import {
 } from 'three';
 import { TweenManager } from './anim/tween.js';
 import {
-  boardViewToChain,
-  layoutChain,
-  type ChainLayoutResult,
-  type ChainPieceTransform,
-  type TableBounds,
-} from './layout/chain.js';
+  DEFAULT_BOARD_BOUNDS,
+  layoutBoard,
+  type BoardBounds,
+  type BoardLayoutResult,
+  type BoardPieceTransform,
+} from './layout/board.js';
 import { DominoPieceFactory, type DominoPieceInstance } from './piece.js';
 import { QualityManager, type QualityLevel, type QualityMode } from './quality.js';
 import { DominoRenderer } from './renderer.js';
@@ -36,10 +36,17 @@ export interface GameSceneCallbacks {
   onQualityChange?: (level: QualityLevel) => void;
 }
 
-export const TABLE_BOUNDS: TableBounds = {
-  width: 18,
-  depth: 12,
-  padding: 0.25,
+export const TABLE_BOUNDS: BoardBounds = { ...DEFAULT_BOARD_BOUNDS };
+
+const ALL_ARMS: readonly Arm[] = ['left', 'right', 'up', 'down'];
+
+const EMPTY_BOARD: PlayerView['board'] = {
+  center: null,
+  spinner: false,
+  arms: { left: [], right: [], up: [], down: [] },
+  openEnds: [],
+  endsSum: null,
+  lockedArms: [],
 };
 
 const TABLE_WIDTH = 20;
@@ -47,7 +54,7 @@ const TABLE_DEPTH = 14;
 const CAMERA_TILT_RAD = 0.34;
 const BASE_CAMERA_HEIGHT = 16;
 const MIN_CAMERA_HEIGHT = 6;
-const MAX_CAMERA_HEIGHT = 46;
+const MAX_CAMERA_HEIGHT = 60;
 const PLAY_TWEEN_DURATION_MS = 240;
 const TAP_SLOP_PX = 10;
 
@@ -175,14 +182,13 @@ export class GameScene {
   private readonly tweens: TweenManager;
 
   private readonly boardPieces = new Map<PieceId, DominoPieceInstance>();
-  private readonly pieceTransforms = new Map<PieceId, ChainPieceTransform>();
+  private readonly pieceTransforms = new Map<PieceId, BoardPieceTransform>();
   private readonly pendingPlayAnims = new Map<PieceId, PendingPlayAnim>();
 
   private readonly padGeometry: PlaneGeometry;
   private readonly padTexture: CanvasTexture;
   private readonly padMaterial: MeshBasicMaterial;
-  private readonly leftPadMesh: Mesh;
-  private readonly rightPadMesh: Mesh;
+  private readonly padMeshes: Record<Arm, Mesh>;
 
   private readonly raycaster = new Raycaster();
   private readonly pointerNdc = new Vector2();
@@ -194,7 +200,7 @@ export class GameScene {
 
   private currentView: PlayerView | null = null;
   private selectedPiece: PieceId | null = null;
-  private lastLayout: ChainLayoutResult = layoutChain([], TABLE_BOUNDS);
+  private lastLayout: BoardLayoutResult = layoutBoard(EMPTY_BOARD, TABLE_BOUNDS);
   private lastRound: number | null = null;
   private hasInitializedView = false;
   private userZoomed = false;
@@ -251,17 +257,27 @@ export class GameScene {
       depthWrite: false,
     });
 
-    this.leftPadMesh = new Mesh(this.padGeometry, this.padMaterial);
-    this.leftPadMesh.name = 'anchor-pad-left';
-    this.leftPadMesh.visible = false;
-    this.leftPadMesh.position.set(0, 0.025, 0);
+    const createPadMesh = (arm: Arm): Mesh => {
+      const mesh = new Mesh(this.padGeometry, this.padMaterial);
+      mesh.name = `anchor-pad-${arm}`;
+      mesh.visible = false;
+      mesh.position.set(0, 0.025, 0);
+      return mesh;
+    };
 
-    this.rightPadMesh = new Mesh(this.padGeometry, this.padMaterial);
-    this.rightPadMesh.name = 'anchor-pad-right';
-    this.rightPadMesh.visible = false;
-    this.rightPadMesh.position.set(0, 0.025, 0);
+    this.padMeshes = {
+      left: createPadMesh('left'),
+      right: createPadMesh('right'),
+      up: createPadMesh('up'),
+      down: createPadMesh('down'),
+    };
 
-    this.renderer.scene.add(this.leftPadMesh, this.rightPadMesh);
+    this.renderer.scene.add(
+      this.padMeshes.left,
+      this.padMeshes.right,
+      this.padMeshes.up,
+      this.padMeshes.down,
+    );
 
     this.unsubscribeQuality = this.qualityManager.onChange((level) => {
       if (this.disposed) {
@@ -302,7 +318,7 @@ export class GameScene {
       this.pendingPlayAnims.clear();
     }
 
-    const layout = layoutChain(boardViewToChain(view.board), TABLE_BOUNDS);
+    const layout = layoutBoard(view.board, TABLE_BOUNDS);
     this.lastLayout = layout;
 
     const nextIds = new Set<PieceId>();
@@ -455,8 +471,9 @@ export class GameScene {
     this.boardPieces.clear();
     this.pieceTransforms.clear();
 
-    this.leftPadMesh.removeFromParent();
-    this.rightPadMesh.removeFromParent();
+    for (const arm of ALL_ARMS) {
+      this.padMeshes[arm].removeFromParent();
+    }
     this.padGeometry.dispose();
     this.padMaterial.dispose();
     this.padTexture.dispose();
@@ -470,20 +487,27 @@ export class GameScene {
     }
   }
 
-  private applyRecommendedFraming(layout: ChainLayoutResult): void {
-    if (layout.pieces.length > 0) {
-      this.cameraTargetX = (layout.bounds.minX + layout.bounds.maxX) * 0.5;
-      this.cameraTargetZ = (layout.bounds.minZ + layout.bounds.maxZ) * 0.5;
-    } else {
-      this.cameraTargetX = 0;
-      this.cameraTargetZ = 0;
-    }
+  private applyRecommendedFraming(layout: BoardLayoutResult): void {
+    this.cameraTargetX = layout.bounds.centerX;
+    this.cameraTargetZ = layout.bounds.centerZ;
 
     const aspect = Math.max(0.45, this.renderer.camera.aspect || 1);
     const portraitScale = aspect < 1 ? Math.min(2.1, 1 / aspect) : 1;
-    const zoom = Math.max(0.4, layout.recommendedZoom);
+    const zoom = Math.max(0.25, layout.recommendedZoom);
+    const heightFromZoom = (BASE_CAMERA_HEIGHT * portraitScale) / zoom;
+
+    const fovRad = (this.renderer.camera.fov * Math.PI) / 180;
+    const tanHalfVFov = Math.tan(fovRad / 2);
+    const tanHalfHFov = tanHalfVFov * aspect;
+    const cosTilt = Math.cos(CAMERA_TILT_RAD);
+
+    const needWidth = Math.max(4, layout.bounds.width + 2.5);
+    const needDepth = Math.max(4, layout.bounds.depth + 2.5);
+    const heightForDepth = ((needDepth / 2) * cosTilt * cosTilt) / tanHalfVFov;
+    const heightForWidth = ((needWidth / 2) * cosTilt) / tanHalfHFov;
+
     this.cameraHeight = clamp(
-      (BASE_CAMERA_HEIGHT * portraitScale) / zoom,
+      Math.max(heightFromZoom, heightForDepth, heightForWidth),
       MIN_CAMERA_HEIGHT,
       MAX_CAMERA_HEIGHT,
     );
@@ -504,25 +528,21 @@ export class GameScene {
   private updateAnchorPads(
     view: PlayerView,
     selectedPiece: PieceId | null,
-    layout: ChainLayoutResult,
+    layout: BoardLayoutResult,
   ): void {
     const playableArms = resolvePlayableArms(view, selectedPiece);
-    const isEmptyBoard = view.board.center === null;
+    let anyVisible = false;
 
-    const showLeft = playableArms.has('left');
-    const showRight = !isEmptyBoard && playableArms.has('right');
+    for (const arm of ALL_ARMS) {
+      const show = playableArms.has(arm);
+      const anchor = layout.armAnchors[arm];
+      this.configurePad(this.padMeshes[arm], show, anchor.x, anchor.z, `pad:${arm}`);
+      if (show) {
+        anyVisible = true;
+      }
+    }
 
-    const leftPos = isEmptyBoard ? { x: 0, z: 0 } : layout.leftAnchor;
-    this.configurePad(this.leftPadMesh, showLeft, leftPos.x, leftPos.z, 'pad:left');
-    this.configurePad(
-      this.rightPadMesh,
-      showRight,
-      layout.rightAnchor.x,
-      layout.rightAnchor.z,
-      'pad:right',
-    );
-
-    if (!showLeft && !showRight) {
+    if (!anyVisible) {
       this.canvas.style.cursor = 'default';
     }
   }
@@ -559,7 +579,7 @@ export class GameScene {
 
   private startPlayTween(
     instance: DominoPieceInstance,
-    transform: ChainPieceTransform,
+    transform: BoardPieceTransform,
     seat: Seat,
   ): void {
     const isMyPlay = this.currentView !== null && seat === this.currentView.mySeat;
@@ -681,7 +701,7 @@ export class GameScene {
     if (
       this.activePointers.size === 0 &&
       event.pointerType !== 'touch' &&
-      (this.leftPadMesh.visible || this.rightPadMesh.visible)
+      ALL_ARMS.some((arm) => this.padMeshes[arm].visible)
     ) {
       const hitSide = this.pickAnchorPad(event.clientX, event.clientY);
       this.canvas.style.cursor = hitSide ? 'pointer' : 'default';
@@ -744,11 +764,10 @@ export class GameScene {
 
   private pickAnchorPad(clientX: number, clientY: number): Arm | null {
     const visiblePads: Mesh[] = [];
-    if (this.leftPadMesh.visible) {
-      visiblePads.push(this.leftPadMesh);
-    }
-    if (this.rightPadMesh.visible) {
-      visiblePads.push(this.rightPadMesh);
+    for (const arm of ALL_ARMS) {
+      if (this.padMeshes[arm].visible) {
+        visiblePads.push(this.padMeshes[arm]);
+      }
     }
     if (visiblePads.length === 0) {
       return null;
@@ -770,7 +789,7 @@ export class GameScene {
     if (!firstHit) {
       return null;
     }
-    return firstHit.object === this.leftPadMesh ? 'left' : 'right';
+    return ALL_ARMS.find((arm) => this.padMeshes[arm] === firstHit.object) ?? null;
   }
 
   private handleTap(clientX: number, clientY: number): void {
