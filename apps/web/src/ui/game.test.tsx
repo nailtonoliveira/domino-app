@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type StorageLike, createAppStore } from '../app/store';
 import { PT_BR } from '../i18n/pt-BR';
 import {
+  createBuchoFourArmsViewFixture,
   createGameEndViewFixture,
   createLobbyRoomFixture,
   createMidGameViewFixture,
   createRoundEndViewFixture,
 } from '../net/mock/fixtures';
+import { MockServer } from '../net/mock/MockServer';
 import type { GameClient } from '../net/types';
 import { GameEndModal } from './screens/GameEndModal';
 import { GameScreen } from './screens/GameScreen';
@@ -494,5 +496,166 @@ describe('C13 — Mobile polish (FPS badge, Wake Lock, Vibrate, Quality menu)', 
       render(null, container);
     });
     expect(release).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('GW5 — Jogar por braço (bucho 4 braços, ambiguidade, lockedArms e MockServer)', () => {
+  it('plays 1-arm piece directly, resolves 2+/4-arm ambiguity with ◀ ▶ ▲ ▼, and disables lockedArms via MockServer', async () => {
+    const store = createAppStore(createMemoryStorage());
+    const mock = new MockServer();
+    const sent: ClientMessage[] = [];
+    const origSend = mock.send.bind(mock);
+    mock.send = (msg: ClientMessage) => {
+      sent.push(msg);
+      origSend(msg);
+    };
+
+    mock.onMessage((msg) => {
+      if (msg.t === 'room') {
+        store.getState().setRoom(msg);
+      } else if (msg.t === 'game') {
+        store.getState().setGame(msg);
+      } else if (msg.t === 'event') {
+        store.getState().setEvents(msg.seq, msg.events);
+      }
+    });
+
+    const created = await mock.createRoom({ nickname: 'Você', modeId: 'cinco-pontos-familia' });
+    store.getState().setSession({
+      roomCode: created.roomCode,
+      playerToken: created.playerToken,
+      seat: created.seat,
+      nickname: 'Você',
+    });
+    mock.connect(created.roomCode, created.playerToken);
+
+    act(() => {
+      mock.loadScenario('bucho-4-arms');
+    });
+
+    mount(<GameScreen client={mock} store={store} />);
+
+    // In bucho-4-arms: openEnds = left:3, right:5, up:2 (locked), down:0; myHand = ['0-3','2-4','3-5','1-1']
+    // Select '0-3': playable arms are ['left', 'down'], while 'up' is in lockedArms
+    const tile03 = container.querySelector('[data-piece-id="0-3"]') as HTMLButtonElement;
+    expect(tile03).not.toBeNull();
+    clickElement(tile03);
+
+    const leftBtn = container.querySelector('button[data-arm="left"]') as HTMLButtonElement;
+    const downBtn = container.querySelector('button[data-arm="down"]') as HTMLButtonElement;
+    const lockedUpBtn = container.querySelector('button[data-arm="up"]') as HTMLButtonElement;
+
+    expect(leftBtn).not.toBeNull();
+    expect(leftBtn.disabled).toBe(false);
+    expect(leftBtn.classList.contains('hand-arm-btn')).toBe(true);
+    expect(leftBtn.getAttribute('aria-label')).toBe(PT_BR.game.playLeftAria);
+
+    expect(downBtn).not.toBeNull();
+    expect(downBtn.disabled).toBe(false);
+    expect(downBtn.textContent).toContain(PT_BR.game.playDownAction);
+    expect(downBtn.getAttribute('aria-label')).toBe(PT_BR.game.playDownAria);
+
+    // Locked arm is rendered disabled/gray with aria-disabled="true" and cannot trigger play
+    expect(lockedUpBtn).not.toBeNull();
+    expect(lockedUpBtn.disabled).toBe(true);
+    expect(lockedUpBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(lockedUpBtn.classList.contains('hand-action-btn--locked')).toBe(true);
+    clickElement(lockedUpBtn);
+    expect(sent).toHaveLength(0);
+
+    // Clicking ▼ (down) sends play({ pieceId: '0-3', arm: 'down' }) and MockServer places it on down arm
+    clickElement(downBtn);
+    expect(sent).toContainEqual({
+      v: PROTOCOL_VERSION,
+      t: 'play',
+      pieceId: '0-3',
+      arm: 'down',
+    });
+    expect(store.getState().game?.board.arms.down.some((t) => t.pieceId === '0-3')).toBe(true);
+  });
+
+  it('plays 1-arm piece directly and renders all 4 directional buttons (◀ ▶ ▲ ▼) when 4 arms are playable', () => {
+    const { client, sent } = createSpyClient();
+    const view = createBuchoFourArmsViewFixture({ seq: 1 });
+    // Remove locks and provide a 1-arm piece ('1-3' -> ['left']) and a 4-arm piece ('6-6' -> all 4 arms)
+    view.board.lockedArms = [];
+    view.myHand = ['1-3', '6-6'];
+    view.aids.playable = [
+      { pieceId: '1-3', arms: ['left'] },
+      { pieceId: '6-6', arms: ['left', 'right', 'up', 'down'] },
+    ];
+
+    const store = setupPlayingStore(view);
+    mount(<GameScreen client={client} store={store} />);
+
+    // 1) Single-arm piece plays directly on second tap
+    const tile13 = container.querySelector('[data-piece-id="1-3"]') as HTMLButtonElement;
+    clickElement(tile13);
+    clickElement(tile13);
+    expect(sent).toContainEqual({
+      v: PROTOCOL_VERSION,
+      t: 'play',
+      pieceId: '1-3',
+      arm: 'left',
+    });
+
+    // 2) 4-arm ambiguity shows ◀ ▶ ▲ ▼ and clicking ▲ sends arm: 'up'
+    const tile66 = container.querySelector('[data-piece-id="6-6"]') as HTMLButtonElement;
+    clickElement(tile66);
+
+    const leftBtn = container.querySelector(`button[aria-label="${PT_BR.game.playLeftAria}"]`) as HTMLButtonElement;
+    const rightBtn = container.querySelector(`button[aria-label="${PT_BR.game.playRightAria}"]`) as HTMLButtonElement;
+    const upBtn = container.querySelector(`button[aria-label="${PT_BR.game.playUpAria}"]`) as HTMLButtonElement;
+    const downBtn = container.querySelector(`button[aria-label="${PT_BR.game.playDownAria}"]`) as HTMLButtonElement;
+
+    expect(leftBtn?.textContent).toContain('◀');
+    expect(rightBtn?.textContent).toContain('▶');
+    expect(upBtn?.textContent).toContain('▲');
+    expect(downBtn?.textContent).toContain('▼');
+
+    clickElement(upBtn);
+    expect(sent).toContainEqual({
+      v: PROTOCOL_VERSION,
+      t: 'play',
+      pieceId: '6-6',
+      arm: 'up',
+    });
+  });
+
+  it('when aids.playable is omitted, exposes unlocked openEnds without rule-matching logic', () => {
+    const { client, sent } = createSpyClient();
+    const view = createBuchoFourArmsViewFixture({
+      seq: 1,
+      aids: { highlightPlayable: false },
+    });
+    // Ensure aids.playable is absent
+    delete view.aids.playable;
+
+    const store = setupPlayingStore(view);
+    mount(<GameScreen client={client} store={store} />);
+
+    // Even for '1-1' (which wouldn't match 3/5/2/0 by rules), front-end must NOT compute matching;
+    // it lets the user pick any non-locked open arm and lets the server validate.
+    const tile11 = container.querySelector('[data-piece-id="1-1"]') as HTMLButtonElement;
+    clickElement(tile11);
+
+    const leftBtn = container.querySelector('button[data-arm="left"]') as HTMLButtonElement;
+    const rightBtn = container.querySelector('button[data-arm="right"]') as HTMLButtonElement;
+    const downBtn = container.querySelector('button[data-arm="down"]') as HTMLButtonElement;
+    const upBtn = container.querySelector('button[data-arm="up"]') as HTMLButtonElement;
+
+    expect(leftBtn.disabled).toBe(false);
+    expect(rightBtn.disabled).toBe(false);
+    expect(downBtn.disabled).toBe(false);
+    expect(upBtn.disabled).toBe(true);
+    expect(upBtn.getAttribute('aria-disabled')).toBe('true');
+
+    clickElement(downBtn);
+    expect(sent).toContainEqual({
+      v: PROTOCOL_VERSION,
+      t: 'play',
+      pieceId: '1-1',
+      arm: 'down',
+    });
   });
 });

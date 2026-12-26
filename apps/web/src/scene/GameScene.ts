@@ -1,5 +1,4 @@
 import {
-  parsePiece,
   type Arm,
   type GameEvent,
   type PieceId,
@@ -30,6 +29,7 @@ import { DominoTable } from './table.js';
 
 export interface GameSceneCallbacks {
   onSelectPiece?: (pieceId: PieceId | null) => void;
+  onSelectArm?: (arm: Arm) => void;
   onPlayPiece?: (pieceId: PieceId, arm: Arm) => void;
   onFps?: (fps: number) => void;
   onContextLost?: (lost: boolean) => void;
@@ -126,6 +126,65 @@ function createAnchorPadTexture(): CanvasTexture {
   return texture;
 }
 
+function createLockedPadTexture(): CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    const half = size / 2;
+    const glow = ctx.createRadialGradient(half, half, size * 0.1, half, half, half);
+    glow.addColorStop(0, 'rgba(141, 153, 174, 0.34)');
+    glow.addColorStop(0.7, 'rgba(108, 117, 125, 0.22)');
+    glow.addColorStop(1, 'rgba(108, 117, 125, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, size, size);
+
+    const pad = 18;
+    const radius = 16;
+    const rectSize = size - pad * 2;
+    ctx.beginPath();
+    ctx.moveTo(pad + radius, pad);
+    ctx.lineTo(pad + rectSize - radius, pad);
+    ctx.quadraticCurveTo(pad + rectSize, pad, pad + rectSize, pad + radius);
+    ctx.lineTo(pad + rectSize, pad + rectSize - radius);
+    ctx.quadraticCurveTo(
+      pad + rectSize,
+      pad + rectSize,
+      pad + rectSize - radius,
+      pad + rectSize,
+    );
+    ctx.lineTo(pad + radius, pad + rectSize);
+    ctx.quadraticCurveTo(pad, pad + rectSize, pad, pad + rectSize - radius);
+    ctx.lineTo(pad, pad + radius);
+    ctx.quadraticCurveTo(pad, pad, pad + radius, pad);
+    ctx.closePath();
+
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(180, 190, 200, 0.78)';
+    ctx.stroke();
+
+    // Diagonal cross to clearly signal locked/disabled state without relying solely on color.
+    const crossInset = 38;
+    ctx.beginPath();
+    ctx.moveTo(crossInset, crossInset);
+    ctx.lineTo(size - crossInset, size - crossInset);
+    ctx.moveTo(size - crossInset, crossInset);
+    ctx.lineTo(crossInset, size - crossInset);
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(205, 212, 220, 0.85)';
+    ctx.stroke();
+  }
+
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function resolvePlayableArms(view: PlayerView | null, selectedPiece: PieceId | null): Set<Arm> {
   const arms = new Set<Arm>();
   if (!view || !selectedPiece) {
@@ -138,11 +197,15 @@ function resolvePlayableArms(view: PlayerView | null, selectedPiece: PieceId | n
     return arms;
   }
 
+  const locked = new Set<Arm>(view.board.lockedArms);
+
   if (view.aids.playable) {
     const entry = view.aids.playable.find((item) => item.pieceId === selectedPiece);
     if (entry) {
       for (const arm of entry.arms) {
-        arms.add(arm);
+        if (!locked.has(arm)) {
+          arms.add(arm);
+        }
       }
     }
     return arms;
@@ -153,13 +216,14 @@ function resolvePlayableArms(view: PlayerView | null, selectedPiece: PieceId | n
     return arms;
   }
 
-  const [a, b] = parsePiece(selectedPiece);
-  for (const openEnd of view.board.openEnds) {
-    if (view.board.lockedArms.includes(openEnd.arm)) {
-      continue;
-    }
-    if (a === openEnd.value || b === openEnd.value) {
-      arms.add(openEnd.arm);
+  // When aids.playable is omitted (aid disabled), expose open non-locked arms and let the server validate.
+  const candidateArms =
+    view.board.openEnds.length > 0
+      ? view.board.openEnds.map((openEnd) => openEnd.arm)
+      : ALL_ARMS;
+  for (const arm of candidateArms) {
+    if (!locked.has(arm)) {
+      arms.add(arm);
     }
   }
   return arms;
@@ -189,6 +253,9 @@ export class GameScene {
   private readonly padTexture: CanvasTexture;
   private readonly padMaterial: MeshBasicMaterial;
   private readonly padMeshes: Record<Arm, Mesh>;
+  private readonly lockedPadTexture: CanvasTexture;
+  private readonly lockedPadMaterial: MeshBasicMaterial;
+  private readonly lockedPadMeshes: Record<Arm, Mesh>;
 
   private readonly raycaster = new Raycaster();
   private readonly pointerNdc = new Vector2();
@@ -257,19 +324,33 @@ export class GameScene {
       depthWrite: false,
     });
 
-    const createPadMesh = (arm: Arm): Mesh => {
-      const mesh = new Mesh(this.padGeometry, this.padMaterial);
-      mesh.name = `anchor-pad-${arm}`;
+    this.lockedPadTexture = createLockedPadTexture();
+    this.lockedPadMaterial = new MeshBasicMaterial({
+      map: this.lockedPadTexture,
+      transparent: true,
+      depthWrite: false,
+    });
+
+    const createPadMesh = (name: string, material: MeshBasicMaterial, y: number): Mesh => {
+      const mesh = new Mesh(this.padGeometry, material);
+      mesh.name = name;
       mesh.visible = false;
-      mesh.position.set(0, 0.025, 0);
+      mesh.position.set(0, y, 0);
       return mesh;
     };
 
     this.padMeshes = {
-      left: createPadMesh('left'),
-      right: createPadMesh('right'),
-      up: createPadMesh('up'),
-      down: createPadMesh('down'),
+      left: createPadMesh('anchor-pad-left', this.padMaterial, 0.025),
+      right: createPadMesh('anchor-pad-right', this.padMaterial, 0.025),
+      up: createPadMesh('anchor-pad-up', this.padMaterial, 0.025),
+      down: createPadMesh('anchor-pad-down', this.padMaterial, 0.025),
+    };
+
+    this.lockedPadMeshes = {
+      left: createPadMesh('locked-pad-left', this.lockedPadMaterial, 0.02),
+      right: createPadMesh('locked-pad-right', this.lockedPadMaterial, 0.02),
+      up: createPadMesh('locked-pad-up', this.lockedPadMaterial, 0.02),
+      down: createPadMesh('locked-pad-down', this.lockedPadMaterial, 0.02),
     };
 
     this.renderer.scene.add(
@@ -277,6 +358,10 @@ export class GameScene {
       this.padMeshes.right,
       this.padMeshes.up,
       this.padMeshes.down,
+      this.lockedPadMeshes.left,
+      this.lockedPadMeshes.right,
+      this.lockedPadMeshes.up,
+      this.lockedPadMeshes.down,
     );
 
     this.unsubscribeQuality = this.qualityManager.onChange((level) => {
@@ -473,10 +558,13 @@ export class GameScene {
 
     for (const arm of ALL_ARMS) {
       this.padMeshes[arm].removeFromParent();
+      this.lockedPadMeshes[arm].removeFromParent();
     }
     this.padGeometry.dispose();
     this.padMaterial.dispose();
     this.padTexture.dispose();
+    this.lockedPadMaterial.dispose();
+    this.lockedPadTexture.dispose();
 
     this.pieceFactory.dispose();
     this.table.dispose();
@@ -531,18 +619,30 @@ export class GameScene {
     layout: BoardLayoutResult,
   ): void {
     const playableArms = resolvePlayableArms(view, selectedPiece);
-    let anyVisible = false;
+    const lockedArms = new Set<Arm>(view.board.center ? view.board.lockedArms : []);
+    let anyPlayableVisible = false;
 
     for (const arm of ALL_ARMS) {
-      const show = playableArms.has(arm);
       const anchor = layout.armAnchors[arm];
-      this.configurePad(this.padMeshes[arm], show, anchor.x, anchor.z, `pad:${arm}`);
-      if (show) {
-        anyVisible = true;
+      const isLocked = lockedArms.has(arm);
+      const showPlayable = !isLocked && playableArms.has(arm);
+
+      this.configurePad(this.padMeshes[arm], showPlayable, anchor.x, anchor.z, `pad:${arm}`, 0.025);
+      this.configurePad(
+        this.lockedPadMeshes[arm],
+        isLocked,
+        anchor.x,
+        anchor.z,
+        `locked-pad:${arm}`,
+        0.02,
+      );
+
+      if (showPlayable) {
+        anyPlayableVisible = true;
       }
     }
 
-    if (!anyVisible) {
+    if (!anyPlayableVisible) {
       this.canvas.style.cursor = 'default';
     }
   }
@@ -553,6 +653,7 @@ export class GameScene {
     x: number,
     z: number,
     tag: string,
+    y: number,
   ): void {
     if (!visible) {
       this.tweens.cancel(tag);
@@ -562,7 +663,7 @@ export class GameScene {
     }
 
     const wasVisible = mesh.visible;
-    mesh.position.set(x, 0.025, z);
+    mesh.position.set(x, y, z);
     mesh.visible = true;
 
     if (!wasVisible) {
@@ -795,6 +896,7 @@ export class GameScene {
   private handleTap(clientX: number, clientY: number): void {
     const hitSide = this.pickAnchorPad(clientX, clientY);
     if (hitSide && this.selectedPiece !== null) {
+      this.callbacks.onSelectArm?.(hitSide);
       this.callbacks.onPlayPiece?.(this.selectedPiece, hitSide);
       return;
     }
