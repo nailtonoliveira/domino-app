@@ -386,6 +386,25 @@
   font-weight: 700;
 }
 
+.hand-arm-btn {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.hand-action-btn--locked {
+  background-color: rgba(141, 153, 174, 0.22);
+  border-color: rgba(141, 153, 174, 0.52);
+  color: #b4c0bc;
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.hand-btn-locked-tag {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #b4c0bc;
+}
+
 .hand-action-btn--suggested {
   border-color: var(--color-highlight-playable);
   box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.45);

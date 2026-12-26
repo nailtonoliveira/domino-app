@@ -4,6 +4,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { PT_BR, formatMessage } from '../../i18n/pt-BR';
 import { DominoTile, parsePieceNumbers } from '../components/DominoTile';
 
+const ALL_ARMS: readonly Arm[] = ['left', 'right', 'up', 'down'];
+
 export interface HandTrayProps {
   game: PlayerView;
   lastEvents: readonly GameEvent[];
@@ -62,20 +64,24 @@ export function HandTray({
   const suggestedMove = game.aids.suggested;
   const isEmptyBoard = game.board.center === null;
 
+  const lockedArms = game.board.lockedArms;
+
   const selectedArms: Arm[] | null = selectedPiece
     ? isEmptyBoard
       ? ['left']
       : playableMap
-        ? (playableMap.get(selectedPiece) ?? [])
+        ? ALL_ARMS.filter(
+            (arm) =>
+              (playableMap.get(selectedPiece) ?? []).includes(arm) &&
+              !lockedArms.includes(arm),
+          )
         : game.board.openEnds.length > 0
-          ? Array.from(
-              new Set(
-                game.board.openEnds
-                  .filter((end) => !game.board.lockedArms.includes(end.arm))
-                  .map((end) => end.arm),
-              ),
+          ? ALL_ARMS.filter(
+              (arm) =>
+                game.board.openEnds.some((end) => end.arm === arm) &&
+                !lockedArms.includes(arm),
             )
-          : ['left', 'right']
+          : ALL_ARMS.filter((arm) => !lockedArms.includes(arm))
     : null;
 
   const getScoringFor = (pieceId: PieceId, arm?: Arm): number | null => {
@@ -100,12 +106,9 @@ export function HandTray({
       return;
     }
 
-    if (playableMap) {
-      const arms = playableMap.get(pieceId) ?? [];
-      if (arms.length === 1 && arms[0]) {
-        onPlayPiece(pieceId, arms[0]);
-        return;
-      }
+    if (selectedArms && selectedArms.length === 1 && selectedArms[0]) {
+      onPlayPiece(pieceId, selectedArms[0]);
+      return;
     }
 
     onSelectPiece(null);
@@ -122,6 +125,11 @@ export function HandTray({
     selectedArms !== null &&
     selectedArms.length >= 2;
 
+  const visibleMultiArms: Arm[] =
+    showMultiArmButtons && selectedArms !== null
+      ? ALL_ARMS.filter((arm) => selectedArms.includes(arm) || lockedArms.includes(arm))
+      : [];
+
   const showSingleConfirmButton =
     isMyTurn &&
     selectedPiece !== null &&
@@ -130,16 +138,16 @@ export function HandTray({
   const singleScore =
     selectedPiece && singlePlayArm ? getScoringFor(selectedPiece, singlePlayArm) : null;
 
-  const armLabelFor = (arm: Arm): { text: string; aria?: string } => {
+  const armLabelFor = (arm: Arm): { text: string; aria: string } => {
     switch (arm) {
       case 'left':
         return { text: PT_BR.game.playLeftAction, aria: PT_BR.game.playLeftAria };
       case 'right':
         return { text: PT_BR.game.playRightAction, aria: PT_BR.game.playRightAria };
       case 'up':
-        return { text: '▲ Cima', aria: 'Jogar para cima' };
+        return { text: PT_BR.game.playUpAction, aria: PT_BR.game.playUpAria };
       case 'down':
-        return { text: '▼ Baixo', aria: 'Jogar para baixo' };
+        return { text: PT_BR.game.playDownAction, aria: PT_BR.game.playDownAria };
     }
   };
 
@@ -172,22 +180,42 @@ export function HandTray({
 
           {showMultiArmButtons && selectedPiece && selectedArms ? (
             <>
-              {selectedArms.map((arm) => {
-                const armScore = getScoringFor(selectedPiece, arm);
+              {visibleMultiArms.map((arm) => {
+                const isLocked = lockedArms.includes(arm);
+                const armScore = isLocked ? null : getScoringFor(selectedPiece, arm);
                 const isSuggestedArm =
-                  suggestedMove?.pieceId === selectedPiece && suggestedMove.arm === arm;
+                  !isLocked &&
+                  suggestedMove?.pieceId === selectedPiece &&
+                  suggestedMove.arm === arm;
                 const { text, aria } = armLabelFor(arm);
+                const resolvedAria = isLocked
+                  ? formatMessage(PT_BR.game.armLockedAria, { action: aria })
+                  : aria;
+
                 return (
                   <button
                     key={arm}
                     type="button"
-                    class={`app-btn app-btn--primary touch-target hand-action-btn${
+                    class={`app-btn ${
+                      isLocked ? 'hand-action-btn--locked' : 'app-btn--primary'
+                    } touch-target hand-action-btn hand-arm-btn${
                       isSuggestedArm ? ' hand-action-btn--suggested' : ''
                     }`}
-                    aria-label={aria}
-                    onClick={() => onPlayPiece(selectedPiece, arm)}
+                    aria-label={resolvedAria}
+                    aria-disabled={isLocked ? 'true' : undefined}
+                    disabled={isLocked}
+                    data-arm={arm}
+                    data-locked={isLocked ? 'true' : undefined}
+                    onClick={() => {
+                      if (!isLocked) {
+                        onPlayPiece(selectedPiece, arm);
+                      }
+                    }}
                   >
                     <span>{text}</span>
+                    {isLocked ? (
+                      <span class="hand-btn-locked-tag">({PT_BR.game.armLockedTag})</span>
+                    ) : null}
                     {armScore !== null ? (
                       <span class="hand-btn-score-badge">+{armScore}</span>
                     ) : null}
