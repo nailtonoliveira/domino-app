@@ -24,9 +24,21 @@ npm start
 ```
 Em produção, o servidor serve os arquivos estáticos de `apps/web/dist` e a API/WS na mesma porta (`PORT`, padrão `3000`).
 
-Para exibir os endereços na rede local (Wi-Fi):
+## Jogar na Rede Local (LAN / Wi-Fi)
+1. Garanta que todos os celulares estão na mesma rede Wi-Fi (sem rede de convidados/isolamento de clientes).
+2. No Linux, libere a porta no firewall: `sudo ufw allow 3000/tcp`.
+3. Rode `npm run start:lan` (builda se necessário e configura `ALLOWED_ORIGINS` automaticamente).
+4. Abra uma das URLs `http://<ip-da-rede>:3000` exibidas no terminal.
+
+## Jogar Online (Túnel Temporário)
+1. Instale o [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (ou use `ngrok http 3000`).
+2. Rode `./scripts/share-online.sh` para subir o servidor e o túnel HTTPS/WSS.
+3. Compartilhe a URL `https://*.trycloudflare.com` exibida no terminal.
+4. Sempre defina senha na sala e pressione `Ctrl+C` ao encerrar para fechar o túnel e o servidor.
+
+## Container (Docker)
 ```bash
-npm run start:lan
+docker compose up --build
 ```
 
 ## Verificações
