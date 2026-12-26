@@ -1,7 +1,8 @@
 import { placePiece } from './board.js';
 import { getLegalActions } from './game.js';
-import { parsePiece, pips } from './pieces.js';
+import { parsePiece } from './pieces.js';
 import { scoreAfterPlay } from './scoring.js';
+import { suggestBestMove } from './suggest.js';
 import type {
   GameState,
   LegalPlay,
@@ -10,7 +11,6 @@ import type {
   PlayerViewAids,
   ScoringMove,
   Seat,
-  SuggestedMove,
 } from './types.js';
 
 const PIECES_PER_PIP = 7;
@@ -82,52 +82,6 @@ export function computeRemainingByNumber(state: GameState, seat: Seat): number[]
   return counts;
 }
 
-function computeSuggestedMove(state: GameState, plays: readonly LegalPlay[], hand: readonly PieceId[]): SuggestedMove | undefined {
-  if (plays.length === 0) {
-    return undefined;
-  }
-
-  const pipCounts = [0, 0, 0, 0, 0, 0, 0];
-  for (const pieceId of hand) {
-    const [a, b] = parsePiece(pieceId);
-    pipCounts[a] = (pipCounts[a] ?? 0) + 1;
-    if (b !== a) {
-      pipCounts[b] = (pipCounts[b] ?? 0) + 1;
-    }
-  }
-
-  let best: LegalPlay = plays[0]!;
-  let bestScore = -1;
-  let bestPips = -1;
-  let bestDiversity = -1;
-
-  for (const play of plays) {
-    const placed = placePiece(state.board, play.pieceId, play.side);
-    const immediate = placed.ok ? scoreAfterPlay(placed.board) : 0;
-    const piecePips = pips(play.pieceId);
-    const [a, b] = parsePiece(play.pieceId);
-    const remainingHandCounts = [...pipCounts];
-    remainingHandCounts[a] = Math.max(0, (remainingHandCounts[a] ?? 0) - 1);
-    if (b !== a) {
-      remainingHandCounts[b] = Math.max(0, (remainingHandCounts[b] ?? 0) - 1);
-    }
-    const diversity = remainingHandCounts.filter((c) => c > 0).length;
-
-    if (
-      immediate > bestScore ||
-      (immediate === bestScore && piecePips > bestPips) ||
-      (immediate === bestScore && piecePips === bestPips && diversity > bestDiversity)
-    ) {
-      best = play;
-      bestScore = immediate;
-      bestPips = piecePips;
-      bestDiversity = diversity;
-    }
-  }
-
-  return { pieceId: best.pieceId, side: best.side };
-}
-
 /**
  * Builds the `PlayerViewAids` object strictly omitting keys whose toggle in
  * `state.config.aids` is `false`.
@@ -160,7 +114,7 @@ export function buildPlayerViewAids(
     aids.remainingByNumber = computeRemainingByNumber(state, seat);
   }
   if (aidsConfig.suggestBestMove) {
-    const suggested = computeSuggestedMove(state, legal.plays, state.hands[seat] ?? []);
+    const suggested = suggestBestMove(state.hands[seat] ?? [], state.board, legal.plays);
     if (suggested) {
       aids.suggested = suggested;
     }

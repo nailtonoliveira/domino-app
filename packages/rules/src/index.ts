@@ -1,5 +1,3 @@
-import type { BoardState, PieceId, SuggestedMove } from './types.js';
-
 export const RULES_VERSION = 1 as const;
 
 export * from './types.js';
@@ -46,7 +44,4 @@ export {
   startNextRound,
 } from './game.js';
 export { projectView } from './view.js';
-
-export function suggestBestMove(_hand: PieceId[], _board: BoardState): SuggestedMove | null {
-  throw new Error('not implemented');
-}
+export { suggestBestMove } from './suggest.js';

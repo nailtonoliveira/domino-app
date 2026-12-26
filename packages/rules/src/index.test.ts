@@ -137,7 +137,7 @@ describe('@domino/rules (A0 frozen contract)', () => {
     expect(view.mySeat).toBe(0);
   });
 
-  it('exports working A5/A6 rule functions and keeps A7 suggestBestMove stubbed', () => {
+  it('exports working A5/A6/A7 rule functions', () => {
     const emptyBoard: BoardState = { chain: [], ends: null };
 
     expect(validateConfig(PRESET_INDIVIDUAL, 2)).toEqual([]);
@@ -177,6 +177,10 @@ describe('@domino/rules (A0 frozen contract)', () => {
     const abandoned = endGameByAbandon(state, 0);
     expect(abandoned.state.phase).toBe('game-over');
 
-    expect(() => suggestBestMove(['6-6'], emptyBoard)).toThrow('not implemented');
+    expect(suggestBestMove(['6-6', '5-5'], emptyBoard)).toEqual({
+      pieceId: '5-5',
+      side: 'left',
+    });
+    expect(suggestBestMove([], emptyBoard)).toBeNull();
   });
 });
