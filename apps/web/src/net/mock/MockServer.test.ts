@@ -15,9 +15,11 @@ import {
 import { describe, expect, it } from 'vitest';
 import { MockServer } from './MockServer';
 import {
+  BONUS_SCENARIO_IDS,
   MOCK_MODES,
   createBonusEventsFixture,
   createBonusRoundEndViewFixture,
+  createBonusScenarioFixture,
   createBuchoFourArmsBoardFixture,
   createGameEndViewFixture,
   createLobbyRoomFixture,
@@ -266,5 +268,63 @@ function assertValidServerMessage(msg: ServerMessage): void {
 
     const lobbyFixture = createLobbyRoomFixture();
     expect(lobbyFixture.rulesSummary.length).toBeGreaterThan(0);
+  });
+
+  it('covers GW6 bonus scenarios P1–P7 and stacking with valid protocol messages', async () => {
+    for (const id of BONUS_SCENARIO_IDS) {
+      const fixture = createBonusScenarioFixture(id);
+      expect(PlayerViewSchema.parse(fixture.view)).toEqual(fixture.view);
+      for (const evt of fixture.events) {
+        if (evt.type === 'bonus') {
+          expect(BonusEventSchema.parse(evt)).toEqual(evt);
+        }
+      }
+
+      const mock = new MockServer();
+      const messages: ServerMessage[] = [];
+      mock.onMessage((msg) => {
+        assertValidServerMessage(msg);
+        messages.push(msg);
+      });
+
+      const created = await mock.createRoom({ nickname: 'Você', modeId: 'cinco-pontos-familia' });
+      mock.connect(created.roomCode, created.playerToken);
+      mock.simulateBonusScenario(id);
+
+      const lastRoom = messages
+        .filter((m): m is Extract<ServerMessage, { t: 'room' }> => m.t === 'room')
+        .at(-1);
+      const lastEvent = messages
+        .filter((m): m is Extract<ServerMessage, { t: 'event' }> => m.t === 'event')
+        .at(-1);
+      const lastGame = messages
+        .filter((m): m is Extract<ServerMessage, { t: 'game' }> => m.t === 'game')
+        .at(-1);
+
+      expect(lastRoom?.config.teamMode).toBe(fixture.teamMode);
+      expect(lastRoom?.players).toHaveLength(fixture.playerCount);
+      expect(lastEvent?.events).toEqual(fixture.events);
+      expect(lastGame?.lastResult).toEqual(fixture.view.lastResult);
+    }
+
+    // Spot-check P1..P7 + stacking semantics
+    expect(createBonusScenarioFixture('P1').view.lastResult?.bonusTotals).toEqual({ 0: 20 });
+    expect(createBonusScenarioFixture('P2').view.lastResult?.bonusTotals).toEqual({ 0: 20 });
+    expect(createBonusScenarioFixture('P3').view.lastResult?.bonusTotals).toEqual({ 0: 50 });
+    expect(createBonusScenarioFixture('P3b').events.some((e) => e.type === 'bonus')).toBe(false);
+    expect(createBonusScenarioFixture('P3b').view.lastResult?.bonusTotals).toEqual({});
+    expect(createBonusScenarioFixture('P4').view.lastResult?.bonusTotals).toEqual({ 0: 20, 2: 20 });
+    expect(createBonusScenarioFixture('P5').playerCount).toBe(2);
+    expect(createBonusScenarioFixture('P5').view.lastResult?.bonusTotals).toEqual({ 0: 50 });
+    expect(createBonusScenarioFixture('P6').teamMode).toBe('pairs');
+    expect(createBonusScenarioFixture('P6').view.lastResult?.bonusTotals).toEqual({ 0: 20 });
+    expect(
+      createBonusScenarioFixture('P7').events.some(
+        (e) => e.type === 'bonus' && e.kind === 'win-with-double' && e.points === 20,
+      ),
+    ).toBe(true);
+    expect(
+      createBonusScenarioFixture('stacking').events.filter((e) => e.type === 'bonus'),
+    ).toHaveLength(3);
   });
 });

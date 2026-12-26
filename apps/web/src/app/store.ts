@@ -41,6 +41,7 @@ export interface AppStateData {
   lastSeq: number;
   lastEventSeq: number;
   lastEvents: GameEvent[];
+  roundScoredTotals: Record<number, number>;
   chat: ChatState;
   presence: Partial<Record<Seat, PresenceState>>;
   errorBanner: string | null;
@@ -144,6 +145,7 @@ function createInitialData(session: SessionInfo | null): AppStateData {
     lastSeq: -1,
     lastEventSeq: -1,
     lastEvents: [],
+    roundScoredTotals: {},
     chat: {
       messages: [],
       unreadCount: 0,
@@ -152,6 +154,21 @@ function createInitialData(session: SessionInfo | null): AppStateData {
     presence: {},
     errorBanner: null,
   };
+}
+
+function accumulateRoundScoredTotals(
+  current: Record<number, number>,
+  events: readonly GameEvent[],
+): Record<number, number> {
+  const startsNewRound = events.some((ev) => ev.type === 'round-started');
+  const next: Record<number, number> = startsNewRound ? {} : { ...current };
+  for (const ev of events) {
+    if (ev.type === 'scored' && ev.points > 0) {
+      const sideKey = ev.team !== null ? ev.team : ev.seat;
+      next[sideKey] = (next[sideKey] ?? 0) + ev.points;
+    }
+  }
+  return next;
 }
 
 /**
@@ -198,25 +215,36 @@ export function createAppStore(storage: StorageLike | null = getDefaultStorage()
 
     setGame: (game) => {
       if (game === null) {
-        set({ game: null, lastSeq: -1, lastEventSeq: -1, lastEvents: [] });
+        set({
+          game: null,
+          lastSeq: -1,
+          lastEventSeq: -1,
+          lastEvents: [],
+          roundScoredTotals: {},
+        });
         return;
       }
-      if (game.seq <= get().lastSeq) {
+      const prev = get();
+      if (game.seq <= prev.lastSeq) {
         return;
       }
+      const roundChanged = prev.game !== null && prev.game.round !== game.round;
       set({
         game,
         lastSeq: game.seq,
+        ...(roundChanged ? { roundScoredTotals: {} } : {}),
       });
     },
 
     setEvents: (seq, events) => {
-      if (seq <= get().lastEventSeq) {
+      const prev = get();
+      if (seq <= prev.lastEventSeq) {
         return;
       }
       set({
         lastEventSeq: seq,
         lastEvents: events,
+        roundScoredTotals: accumulateRoundScoredTotals(prev.roundScoredTotals, events),
       });
     },
 
@@ -300,6 +328,7 @@ export function createAppStore(storage: StorageLike | null = getDefaultStorage()
               lastSeq: -1,
               lastEventSeq: -1,
               lastEvents: [],
+              roundScoredTotals: {},
             });
           } else {
             set({ screen: nextScreen });
@@ -328,10 +357,12 @@ export function createAppStore(storage: StorageLike | null = getDefaultStorage()
             canDraw: msg.canDraw,
             canPass: msg.canPass,
           };
+          const roundChanged = state.game !== null && state.game.round !== view.round;
           set({
             game: view,
             lastSeq: view.seq,
             screen: 'game',
+            ...(roundChanged ? { roundScoredTotals: {} } : {}),
           });
           break;
         }

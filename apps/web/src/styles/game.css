@@ -320,6 +320,50 @@
   max-width: 100%;
 }
 
+/* Bonus toast stack (GW6) */
+.bonus-toast-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: center;
+  max-width: min(360px, 100%);
+  pointer-events: none;
+}
+
+.bonus-toast {
+  padding: 6px 14px;
+  border-radius: var(--radius-full);
+  background-color: rgba(17, 43, 32, 0.94);
+  border: 2px solid var(--color-highlight-playable);
+  color: #ffe89e;
+  font-size: var(--text-sm);
+  font-weight: 800;
+  text-align: center;
+  box-shadow: var(--shadow-card);
+  animation: bonus-toast-in 240ms ease-out;
+}
+
+.bonus-toast--all-others-pass {
+  background-color: var(--color-highlight-playable);
+  color: var(--color-text-dark);
+}
+
+.bonus-toast--win-with-double {
+  border-color: #ffffff;
+}
+
+@keyframes bonus-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 /* Hand Tray (Bottom) */
 .game-hand-tray {
   position: relative;
@@ -650,7 +694,8 @@
 }
 
 .revealed-hands-list,
-.modal-scoreboard {
+.modal-scoreboard,
+.round-breakdown-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -660,7 +705,8 @@
 }
 
 .revealed-hand-row,
-.modal-score-row {
+.modal-score-row,
+.round-breakdown-row {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -668,6 +714,25 @@
   border-radius: var(--radius-md);
   background-color: var(--color-bg-deep);
   border: 1px solid var(--color-border-subtle);
+}
+
+.round-breakdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-sm);
+}
+
+.round-breakdown-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.round-breakdown-metrics strong {
+  color: var(--color-text-light);
 }
 
 .revealed-hand-row--winner,
@@ -728,7 +793,8 @@
 @media (prefers-reduced-motion: reduce) {
   .hud-turn-badge--mine,
   .domino-tile-btn--playable,
-  .score-toast {
+  .score-toast,
+  .bonus-toast {
     animation: none;
   }
 
