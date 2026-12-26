@@ -1,4 +1,4 @@
-import type { PieceId } from '@domino/rules';
+import type { PieceId } from '@domino/protocol';
 import type { JSX } from 'preact';
 
 const PIP_LAYOUT: Record<number, readonly number[]> = {

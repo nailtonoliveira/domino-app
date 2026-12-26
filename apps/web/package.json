@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@domino/protocol": "*",
-    "@domino/rules": "*",
     "preact": "^10.25.0",
     "three": "^0.172.0",
     "zustand": "^5.0.0"

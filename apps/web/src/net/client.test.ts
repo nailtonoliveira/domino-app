@@ -360,7 +360,10 @@ describe('RealGameClient', () => {
     };
 
     const client = new RealGameClient({ fetchFn: fetchMock });
-    const created = await client.createRoom({ nickname: 'Ana' });
+    const created = await client.createRoom({
+      nickname: 'Ana',
+      modeId: 'cinco-pontos-familia',
+    });
     expect(created).toEqual({
       roomCode: 'ABC234',
       playerToken: 'tok-host',
@@ -395,7 +398,10 @@ describe('MockServer', () => {
     mock.onMessage((m) => messages.push(m));
     mock.onConnectionChange((s) => connectionStates.push(s));
 
-    const created = await mock.createRoom({ nickname: 'João' });
+    const created = await mock.createRoom({
+      nickname: 'João',
+      modeId: 'cinco-pontos-familia',
+    });
     expect(created.isHost).toBe(true);
     expect(created.seat).toBe(0);
 
@@ -419,8 +425,8 @@ describe('MockServer', () => {
     expect(initialView?.phase).toBe('playing');
     expect(initialView?.turnSeat).toBe(0);
 
-    // Play a legal piece from initial fixture hand ('0-3' on left)
-    send({ v: PROTOCOL_VERSION, t: 'play', pieceId: '0-3', side: 'left' });
+    // Play a legal piece from initial fixture hand ('0-3' on left arm)
+    send({ v: PROTOCOL_VERSION, t: 'play', pieceId: '0-3', arm: 'left' });
     const latestGame = messages
       .filter((m): m is Extract<ServerMessage, { t: 'game' }> => m.t === 'game')
       .at(-1);

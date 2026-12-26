@@ -1,5 +1,4 @@
-import type { RoomCode, RoomStatus, ServerMessage } from '@domino/protocol';
-import type { GameEvent, PlayerView, Seat } from '@domino/rules';
+import type { GameEvent, PlayerView, RoomCode, RoomStatus, Seat, ServerMessage } from '@domino/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { getErrorMessage } from '../i18n/pt-BR';
@@ -287,6 +286,8 @@ export function createAppStore(storage: StorageLike | null = getDefaultStorage()
             status: msg.status,
             hostSeat: msg.hostSeat,
             config: msg.config,
+            optionsSchema: msg.optionsSchema,
+            rulesSummary: msg.rulesSummary,
             players: msg.players,
             maxPlayers: msg.maxPlayers,
           };

@@ -1,4 +1,23 @@
-import { isDouble, type PieceId, type PlacedPiece } from '@domino/rules';
+import { isDouble, type BoardView, type PieceId, type PlacedTile } from '@domino/protocol';
+
+export interface PlacedPiece extends PlacedTile {
+  side: 'start' | 'left' | 'right';
+}
+
+/** Converts a v2 `BoardView` (`center` + `arms`) into a linear chain for 2-arm layout. */
+export function boardViewToChain(board: BoardView): PlacedPiece[] {
+  if (!board.center) {
+    return [];
+  }
+  const leftPieces: PlacedPiece[] = [...board.arms.left]
+    .reverse()
+    .map((tile) => ({ ...tile, side: 'left' as const }));
+  const rightPieces: PlacedPiece[] = board.arms.right.map((tile) => ({
+    ...tile,
+    side: 'right' as const,
+  }));
+  return [...leftPieces, { ...board.center, side: 'start' as const }, ...rightPieces];
+}
 
 export const PIECE_WIDTH = 1;
 export const PIECE_LENGTH = 2;

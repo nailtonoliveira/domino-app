@@ -93,11 +93,19 @@ describe('GameScreen 3D scene lifecycle regression', () => {
       ...view,
       seq: 2,
       board: {
-        chain: [
-          ...view.board.chain,
-          { pieceId: '3-5' as const, side: 'right' as const, flipped: true },
+        ...view.board,
+        arms: {
+          ...view.board.arms,
+          right: [
+            ...view.board.arms.right,
+            { pieceId: '3-5' as const, flipped: true },
+          ],
+        },
+        openEnds: [
+          { arm: 'left' as const, value: 3, double: false },
+          { arm: 'right' as const, value: 3, double: false },
         ],
-        ends: [6, 3] as [number, number],
+        endsSum: 6,
       },
     };
     act(() => {

@@ -1,4 +1,4 @@
-import type { Pip } from '@domino/rules';
+import type { Pip } from '@domino/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   PIPS_ATLAS_HEIGHT,

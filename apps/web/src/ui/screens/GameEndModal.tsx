@@ -1,4 +1,4 @@
-import type { GameEvent, PlayerView, Seat } from '@domino/rules';
+import type { GameEvent, PlayerView, Seat } from '@domino/protocol';
 import type { JSX } from 'preact';
 import { useId } from 'preact/hooks';
 import { PT_BR, formatMessage } from '../../i18n/pt-BR';

@@ -1,11 +1,11 @@
 import {
-  legalPlays,
+  parsePiece,
+  type Arm,
   type GameEvent,
   type PieceId,
   type PlayerView,
   type Seat,
-  type Side,
-} from '@domino/rules';
+} from '@domino/protocol';
 import {
   CanvasTexture,
   Mesh,
@@ -17,6 +17,7 @@ import {
 } from 'three';
 import { TweenManager } from './anim/tween.js';
 import {
+  boardViewToChain,
   layoutChain,
   type ChainLayoutResult,
   type ChainPieceTransform,
@@ -29,7 +30,7 @@ import { DominoTable } from './table.js';
 
 export interface GameSceneCallbacks {
   onSelectPiece?: (pieceId: PieceId | null) => void;
-  onPlayPiece?: (pieceId: PieceId, side: Side) => void;
+  onPlayPiece?: (pieceId: PieceId, arm: Arm) => void;
   onFps?: (fps: number) => void;
   onContextLost?: (lost: boolean) => void;
   onQualityChange?: (level: QualityLevel) => void;
@@ -64,7 +65,7 @@ interface TapCandidate {
 
 interface PendingPlayAnim {
   seat: Seat;
-  side: Side;
+  arm: Arm;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -118,33 +119,43 @@ function createAnchorPadTexture(): CanvasTexture {
   return texture;
 }
 
-function resolvePlayableSides(view: PlayerView | null, selectedPiece: PieceId | null): Set<Side> {
-  const sides = new Set<Side>();
+function resolvePlayableArms(view: PlayerView | null, selectedPiece: PieceId | null): Set<Arm> {
+  const arms = new Set<Arm>();
   if (!view || !selectedPiece) {
-    return sides;
+    return arms;
   }
   if (view.phase !== 'playing' || view.turnSeat !== view.mySeat) {
-    return sides;
+    return arms;
   }
   if (!view.myHand.includes(selectedPiece)) {
-    return sides;
+    return arms;
   }
 
   if (view.aids.playable) {
     const entry = view.aids.playable.find((item) => item.pieceId === selectedPiece);
     if (entry) {
-      for (const side of entry.sides) {
-        sides.add(side);
+      for (const arm of entry.arms) {
+        arms.add(arm);
       }
     }
-    return sides;
+    return arms;
   }
 
-  const plays = legalPlays([selectedPiece], view.board);
-  for (const play of plays) {
-    sides.add(play.side);
+  if (!view.board.center) {
+    arms.add('left');
+    return arms;
   }
-  return sides;
+
+  const [a, b] = parsePiece(selectedPiece);
+  for (const openEnd of view.board.openEnds) {
+    if (view.board.lockedArms.includes(openEnd.arm)) {
+      continue;
+    }
+    if (a === openEnd.value || b === openEnd.value) {
+      arms.add(openEnd.arm);
+    }
+  }
+  return arms;
 }
 
 /**
@@ -291,7 +302,7 @@ export class GameScene {
       this.pendingPlayAnims.clear();
     }
 
-    const layout = layoutChain(view.board.chain, TABLE_BOUNDS);
+    const layout = layoutChain(boardViewToChain(view.board), TABLE_BOUNDS);
     this.lastLayout = layout;
 
     const nextIds = new Set<PieceId>();
@@ -373,7 +384,7 @@ export class GameScene {
         } else {
           this.pendingPlayAnims.set(event.pieceId, {
             seat: event.seat,
-            side: event.side,
+            arm: event.arm,
           });
         }
       }
@@ -495,11 +506,11 @@ export class GameScene {
     selectedPiece: PieceId | null,
     layout: ChainLayoutResult,
   ): void {
-    const playableSides = resolvePlayableSides(view, selectedPiece);
-    const isEmptyBoard = view.board.chain.length === 0;
+    const playableArms = resolvePlayableArms(view, selectedPiece);
+    const isEmptyBoard = view.board.center === null;
 
-    const showLeft = playableSides.has('left');
-    const showRight = !isEmptyBoard && playableSides.has('right');
+    const showLeft = playableArms.has('left');
+    const showRight = !isEmptyBoard && playableArms.has('right');
 
     const leftPos = isEmptyBoard ? { x: 0, z: 0 } : layout.leftAnchor;
     this.configurePad(this.leftPadMesh, showLeft, leftPos.x, leftPos.z, 'pad:left');
@@ -731,7 +742,7 @@ export class GameScene {
     return Math.hypot(second.x - first.x, second.y - first.y);
   }
 
-  private pickAnchorPad(clientX: number, clientY: number): Side | null {
+  private pickAnchorPad(clientX: number, clientY: number): Arm | null {
     const visiblePads: Mesh[] = [];
     if (this.leftPadMesh.visible) {
       visiblePads.push(this.leftPadMesh);
