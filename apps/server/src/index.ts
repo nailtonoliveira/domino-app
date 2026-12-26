@@ -1,5 +1,11 @@
 export { buildApp, buildServer, LOG_REDACT_PATHS, type BuildAppOptions, type BuildServerOptions } from './app.js';
-export { loadConfig, VALID_LOG_LEVELS, type LogLevel, type ServerConfig } from './config.js';
+export {
+  DEFAULT_ADMIN_SESSION_TTL_MS,
+  loadConfig,
+  VALID_LOG_LEVELS,
+  type LogLevel,
+  type ServerConfig,
+} from './config.js';
 export {
   CHAT_RATE_LIMIT,
   ChatService,
@@ -10,6 +16,18 @@ export { AppError } from './domain/errors.js';
 export { GameSessionService, type GameSessionServiceOptions } from './domain/game-session.js';
 export { LobbyService, type LobbyServiceOptions } from './domain/lobby-service.js';
 export { RoomService, type RoomServiceOptions } from './domain/room-service.js';
+export {
+  ADMIN_COOKIE_NAME,
+  ADMIN_CSRF_HEADER,
+  ADMIN_LOGIN_RATE_LIMIT,
+  DEFAULT_ADMIN_LOGIN_FAIL_DELAY_MS,
+  getAdminSession,
+  registerAdminAuthRoutes,
+  requireAdminCsrf,
+  requireAdminSession,
+  type AdminAuthOptions,
+  type AdminSession,
+} from './http/admin-auth.js';
 export {
   registerHealthRoutes,
   type HealthMetricsProvider,
