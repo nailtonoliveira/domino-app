@@ -1,19 +1,30 @@
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type ServerConfig } from './config.js';
+import { RoomService } from './domain/room-service.js';
 import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.js';
+import { registerRoomRoutes } from './http/rooms.js';
 import { registerSecurityHeaders } from './http/security.js';
 import { registerStaticRoutes } from './http/static.js';
+import { InMemoryRepository } from './infra/memory.js';
+import type { Clock } from './infra/rate-limiter.js';
+import type { Repository } from './infra/repository.js';
 
 export const LOG_REDACT_PATHS: string[] = [
   'password',
+  'passwordHash',
   'token',
+  'playerToken',
+  'tokenHash',
   'authorization',
   'cookie',
   'req.headers.authorization',
   'req.headers.cookie',
   '*.password',
+  '*.passwordHash',
   '*.token',
+  '*.playerToken',
+  '*.tokenHash',
   '*.hand',
   '*.tiles',
 ];
@@ -21,6 +32,9 @@ export const LOG_REDACT_PATHS: string[] = [
 export interface BuildServerOptions {
   logger?: boolean | { level: string; stream?: NodeJS.WritableStream };
   metrics?: HealthMetricsProvider;
+  repo?: Repository;
+  clock?: Clock;
+  roomService?: RoomService;
 }
 
 export interface BuildAppOptions {
@@ -52,10 +66,15 @@ export async function buildServer(
     trustProxy: config.trustProxy,
   });
 
+  const clock = options.clock ?? Date.now;
+  const repo = options.repo ?? new InMemoryRepository();
+  const roomService = options.roomService ?? new RoomService({ repo, clock });
+
   await app.register(fastifyWebsocket);
 
   registerSecurityHeaders(app);
   registerHealthRoutes(app, options.metrics);
+  registerRoomRoutes(app, roomService);
   registerStaticRoutes(app, config.staticDir);
 
   return app;
