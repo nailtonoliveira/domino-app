@@ -28,11 +28,13 @@ import {
   MOCK_MODES,
   MOCK_PLAYERS,
   MOCK_ROOM_CODE,
+  type BonusScenarioId,
   applyMockSetConfig,
   applyMockBoardPlay,
   computeViewAids,
   createBonusEventsFixture,
   createBonusRoundEndViewFixture,
+  createBonusScenarioFixture,
   createBuchoFourArmsViewFixture,
   createGameEndViewFixture,
   createLobbyRoomFixture,
@@ -676,6 +678,33 @@ export class MockServer implements GameClient {
           ? [{ type: 'round-ended' as const, result: this.gameView.lastResult }]
           : []),
       ],
+    });
+    this.emitGame();
+  }
+
+  /** Emits any GW6 bonus scenario fixture (P1–P7 or stacking), syncing room teamMode/playerCount. */
+  simulateBonusScenario(id: BonusScenarioId): void {
+    this.seq += 1;
+    const fixture = createBonusScenarioFixture(id, this.seq);
+    this.room = {
+      ...this.room,
+      status: 'playing',
+      config: {
+        ...this.room.config,
+        teamMode: fixture.teamMode,
+      },
+      players: MOCK_PLAYERS.slice(0, fixture.playerCount).map((p) => ({
+        ...p,
+        team: fixture.teamMode === 'pairs' ? p.seat % 2 : null,
+      })),
+    };
+    this.gameView = fixture.view;
+    this.emitRoom();
+    this.emitMessage({
+      v: PROTOCOL_VERSION,
+      t: 'event',
+      seq: this.seq,
+      events: fixture.events,
     });
     this.emitGame();
   }

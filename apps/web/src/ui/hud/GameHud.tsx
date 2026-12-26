@@ -1,4 +1,4 @@
-import type { PlayerView, Seat } from '@domino/protocol';
+import type { BonusKind, PlayerView, Seat } from '@domino/protocol';
 import type { JSX } from 'preact';
 import { useEffect, useId, useState } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
@@ -8,6 +8,12 @@ import type { ConnectionState, GameClient, RoomSnapshot } from '../../net/types'
 import type { QualityLevel, QualityMode } from '../../scene/quality';
 import { ChatPanel } from '../chat/ChatPanel';
 import { formatCountdown, resolveScoreLabel, resolveSeatName } from './gameHelpers';
+
+export interface BonusToastItem {
+  id: number;
+  kind: BonusKind;
+  text: string;
+}
 
 const QUALITY_OPTIONS: readonly { mode: QualityMode; label: string }[] = [
   { mode: 'auto', label: PT_BR.game.qualityAuto },
@@ -33,6 +39,7 @@ export interface GameHudProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onLeaveRoom: () => void;
+  bonusToasts?: readonly BonusToastItem[];
   client: GameClient;
   store: StoreApi<AppState>;
 }
@@ -57,6 +64,7 @@ export function GameHud({
   onZoomIn,
   onZoomOut,
   onLeaveRoom,
+  bonusToasts = [],
   client,
   store,
 }: GameHudProps): JSX.Element {
@@ -363,6 +371,26 @@ export function GameHud({
       {contextLost ? (
         <div class="ui-alert ui-alert--error hud-status-banner" role="alert">
           <strong>{PT_BR.game.contextLostTitle}:</strong> {PT_BR.game.contextLostMessage}
+        </div>
+      ) : null}
+
+      {bonusToasts.length > 0 ? (
+        <div
+          class="bonus-toast-stack"
+          role="status"
+          aria-live="polite"
+          data-testid="bonus-toast-stack"
+        >
+          {bonusToasts.map((toast) => (
+            <div
+              key={toast.id}
+              class={`bonus-toast bonus-toast--${toast.kind}`}
+              data-testid="bonus-toast"
+              data-bonus-kind={toast.kind}
+            >
+              {toast.text}
+            </div>
+          ))}
         </div>
       ) : null}
     </header>

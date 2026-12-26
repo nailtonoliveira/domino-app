@@ -13,12 +13,17 @@ import type { StoreApi } from 'zustand/vanilla';
 import { type AppState, appStore, useAppStore } from '../../app/store';
 import { PT_BR } from '../../i18n/pt-BR';
 import type { GameClient } from '../../net/types';
+import type { RoomSnapshot } from '../../net/types';
 import type { QualityLevel, QualityMode } from '../../scene/quality';
 import { useWakeLock } from '../hooks/useWakeLock';
-import { GameHud } from '../hud/GameHud';
+import { type BonusToastItem, GameHud } from '../hud/GameHud';
+import { formatBonusToastText } from '../hud/gameHelpers';
 import { HandTray } from '../hud/HandTray';
 import { GameEndModal } from './GameEndModal';
 import { RoundEndModal } from './RoundEndModal';
+
+const BONUS_TOAST_DURATION_MS = 2800;
+const MAX_VISIBLE_BONUS_TOASTS = 6;
 
 interface GameSceneHandle {
   updateView(view: PlayerView, selectedPiece: PieceId | null): void;
@@ -62,6 +67,7 @@ export function GameScreen({
   const session = useAppStore((s) => s.session, store);
   const lastEvents = useAppStore((s) => s.lastEvents, store);
   const lastEventSeq = useAppStore((s) => s.lastEventSeq, store);
+  const roundScoredTotals = useAppStore((s) => s.roundScoredTotals, store);
   const presence = useAppStore((s) => s.presence, store);
   const connection = useAppStore((s) => s.connection, store);
   const errorBanner = useAppStore((s) => s.errorBanner, store);
@@ -71,6 +77,7 @@ export function GameScreen({
   const [contextLost, setContextLost] = useState(false);
   const [qualityMode, setQualityMode] = useState<QualityMode>('auto');
   const [qualityLevel, setQualityLevel] = useState<QualityLevel>('medium');
+  const [bonusToasts, setBonusToasts] = useState<BonusToastItem[]>([]);
 
   const hasGame = game !== null;
 
@@ -78,11 +85,16 @@ export function GameScreen({
   const sceneRef = useRef<GameSceneHandle | null>(null);
   const selectedPieceRef = useRef<PieceId | null>(null);
   const clientRef = useRef(client);
+  const roomRef = useRef<RoomSnapshot | null>(room);
   const prevTurnSeatRef = useRef<Seat | null | undefined>(undefined);
   const prevErrorRef = useRef<string | null>(null);
+  const nextToastIdRef = useRef(0);
+  const bonusTimersRef = useRef<Map<number, number>>(new Map());
+  const processedEventsRef = useRef<readonly GameEvent[] | null>(null);
 
   selectedPieceRef.current = selectedPiece;
   clientRef.current = client;
+  roomRef.current = room;
 
   useWakeLock(true);
 
@@ -217,6 +229,48 @@ export function GameScreen({
     }
   }, [lastEventSeq, lastEvents]);
 
+  // Queue stacked floating bonus toasts without overwriting multiple events in the same play.
+  useEffect(() => {
+    if (lastEvents.length === 0 || processedEventsRef.current === lastEvents) {
+      return;
+    }
+    processedEventsRef.current = lastEvents;
+
+    const bonusEvents = lastEvents.filter(
+      (ev): ev is Extract<GameEvent, { type: 'bonus' }> =>
+        ev.type === 'bonus' && ev.points > 0,
+    );
+    if (bonusEvents.length === 0) {
+      return;
+    }
+
+    const newToasts: BonusToastItem[] = bonusEvents.map((ev) => ({
+      id: ++nextToastIdRef.current,
+      kind: ev.kind,
+      text: formatBonusToastText(ev, roomRef.current),
+    }));
+
+    setBonusToasts((prev) => [...prev, ...newToasts].slice(-MAX_VISIBLE_BONUS_TOASTS));
+
+    for (const toast of newToasts) {
+      const timerId = window.setTimeout(() => {
+        bonusTimersRef.current.delete(toast.id);
+        setBonusToasts((prev) => prev.filter((item) => item.id !== toast.id));
+      }, BONUS_TOAST_DURATION_MS);
+      bonusTimersRef.current.set(toast.id, timerId);
+    }
+  }, [lastEventSeq, lastEvents]);
+
+  useEffect(() => {
+    const timers = bonusTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
   // Haptic alert when turn transitions to mySeat and turnAlert is enabled.
   useEffect(() => {
     if (!game || game.phase !== 'playing') {
@@ -290,6 +344,7 @@ export function GameScreen({
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onLeaveRoom={handleLeaveRoom}
+        bonusToasts={bonusToasts}
         client={client}
         store={store}
       />
@@ -307,6 +362,7 @@ export function GameScreen({
       <RoundEndModal
         game={game}
         room={room}
+        roundScoredTotals={roundScoredTotals}
         onNextRound={handleNextRound}
       />
 

@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type StorageLike, createAppStore } from '../app/store';
 import { PT_BR } from '../i18n/pt-BR';
 import {
+  BONUS_SCENARIO_IDS,
+  createBonusRoundEndViewFixture,
+  createBonusScenarioFixture,
   createBuchoFourArmsViewFixture,
   createGameEndViewFixture,
   createLobbyRoomFixture,
@@ -657,5 +660,233 @@ describe('GW5 — Jogar por braço (bucho 4 braços, ambiguidade, lockedArms e M
       pieceId: '1-1',
       arm: 'down',
     });
+  });
+});
+
+describe('GW6 — Bônus na UI (toasts, stacking, detalhamento e cenários P1–P7)', () => {
+  it('displays floating pt-BR bonus toasts for pass, all-others-pass, and win-with-double with recipient and accessibility attributes', () => {
+    vi.useFakeTimers();
+
+    const { client } = createSpyClient();
+    const view = createMidGameViewFixture({ seq: 1 });
+    const store = setupPlayingStore(view);
+    mount(<GameScreen client={client} store={store} />);
+
+    // 1) pass -> Ana · +20 Passe
+    act(() => {
+      store.getState().setEvents(2, [
+        { type: 'bonus', seat: 1, team: null, kind: 'pass', points: 20 },
+      ]);
+    });
+
+    const stack = container.querySelector('[data-testid="bonus-toast-stack"]');
+    expect(stack).not.toBeNull();
+    expect(stack?.getAttribute('role')).toBe('status');
+    expect(stack?.getAttribute('aria-live')).toBe('polite');
+    expect(stack?.textContent).toContain('Ana · +20 Passe');
+
+    // 2) all-others-pass -> Você · +50 Todos passaram (stacked without overwriting)
+    act(() => {
+      store.getState().setEvents(3, [
+        { type: 'bonus', seat: 0, team: null, kind: 'all-others-pass', points: 50 },
+      ]);
+    });
+
+    // 3) win-with-double -> Você · +20 Bateu com carro
+    act(() => {
+      store.getState().setEvents(4, [
+        { type: 'bonus', seat: 0, team: null, kind: 'win-with-double', points: 20 },
+      ]);
+    });
+
+    const toasts = Array.from(container.querySelectorAll('[data-testid="bonus-toast"]'));
+    expect(toasts.map((el) => el.textContent)).toEqual([
+      'Ana · +20 Passe',
+      'Você · +50 Todos passaram',
+      'Você · +20 Bateu com carro',
+    ]);
+
+    // Auto-dismiss after timeout
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(container.querySelector('[data-testid="bonus-toast-stack"]')).toBeNull();
+  });
+
+  it('supports stacking multiple bonuses and play score on the same play and resolves pairs team label', () => {
+    const { client } = createSpyClient();
+    const view = createMidGameViewFixture({ seq: 1 });
+    const store = setupPlayingStore(view);
+    store.getState().setRoom(
+      createLobbyRoomFixture({
+        status: 'playing',
+        config: {
+          ...createLobbyRoomFixture().config,
+          teamMode: 'pairs',
+        },
+        players: [
+          { seat: 0, nickname: 'Você', connected: true, team: 0 },
+          { seat: 1, nickname: 'Ana', connected: true, team: 1 },
+          { seat: 2, nickname: 'Bruno', connected: true, team: 0 },
+          { seat: 3, nickname: 'Carla', connected: true, team: 1 },
+        ],
+      }),
+    );
+
+    mount(<GameScreen client={client} store={store} />);
+
+    act(() => {
+      store.getState().setEvents(2, [
+        { type: 'scored', seat: 0, team: 0, points: 15, ends: [5, 5] },
+        { type: 'bonus', seat: 0, team: 0, kind: 'pass', points: 20 },
+        { type: 'bonus', seat: 0, team: 0, kind: 'win-with-double', points: 20 },
+      ]);
+    });
+
+    expect(container.querySelector('[data-testid="score-toast"]')?.textContent).toBe('+15');
+    const bonusToasts = Array.from(container.querySelectorAll('[data-testid="bonus-toast"]'));
+    expect(bonusToasts.map((el) => el.textContent)).toEqual([
+      'Dupla A · +20 Passe',
+      'Dupla A · +20 Bateu com carro',
+    ]);
+  });
+
+  it('renders RoundEndModal breakdown (Jogadas × Bônus × Sobra) and bonusTotals in both GameScreen and standalone mode', () => {
+    const { client } = createSpyClient();
+    const playingView = createMidGameViewFixture({ seq: 1 });
+    const store = setupPlayingStore(playingView);
+    mount(<GameScreen client={client} store={store} />);
+
+    // Accumulate mid-round scored events in the store across multiple turns
+    act(() => {
+      store.getState().setEvents(2, [
+        { type: 'scored', seat: 0, team: null, points: 15, ends: [3, 2] },
+      ]);
+      store.getState().setEvents(3, [
+        { type: 'scored', seat: 1, team: null, points: 10, ends: [5, 5] },
+      ]);
+      store.getState().setEvents(4, [
+        { type: 'scored', seat: 0, team: null, points: 20, ends: [5, 5] },
+      ]);
+    });
+
+    const bonusEndView = createBonusRoundEndViewFixture(5);
+    act(() => {
+      store.getState().setGame(bonusEndView);
+    });
+
+    const breakdown = container.querySelector('[data-testid="round-breakdown"]');
+    expect(breakdown).not.toBeNull();
+    const seat0Row = breakdown?.querySelector('[data-side-key="0"]');
+    expect(seat0Row?.querySelector('[data-metric="plays"]')?.textContent).toContain('35');
+    expect(seat0Row?.querySelector('[data-metric="bonus"]')?.textContent).toContain('70');
+    expect(seat0Row?.querySelector('[data-metric="leftover"]')?.textContent).toContain('45');
+    expect(seat0Row?.querySelector('[data-metric="total"]')?.textContent).toContain('150');
+
+    const seat1Row = breakdown?.querySelector('[data-side-key="1"]');
+    expect(seat1Row?.querySelector('[data-metric="plays"]')?.textContent).toContain('10');
+    expect(seat1Row?.querySelector('[data-metric="bonus"]')?.textContent).toContain('20');
+    expect(seat1Row?.querySelector('[data-metric="leftover"]')?.textContent).toContain('0');
+    expect(seat1Row?.querySelector('[data-metric="total"]')?.textContent).toContain('30');
+
+    const bonusSection = container.querySelector('[data-testid="round-bonus-totals"]');
+    expect(bonusSection?.textContent).toContain('Você');
+    expect(bonusSection?.textContent).toContain('+70 pts');
+    expect(bonusSection?.textContent).toContain('Ana');
+    expect(bonusSection?.textContent).toContain('+20 pts');
+
+    // Next round resets accumulated roundScoredTotals
+    act(() => {
+      store.getState().setEvents(6, [{ type: 'round-started', round: 2, starterSeat: 1 }]);
+    });
+    expect(store.getState().roundScoredTotals).toEqual({});
+  });
+
+  it('shows clear 0-bonus indicator when bonusTotals is empty/absent and supports pairs mode labels in RoundEndModal', () => {
+    const room = createLobbyRoomFixture({ status: 'playing' });
+    const noBonusView = createRoundEndViewFixture('blocked', 12, { bonusTotals: {} });
+
+    mount(
+      <RoundEndModal
+        game={noBonusView}
+        room={room}
+        roundScoredTotals={{ 1: 15 }}
+        onNextRound={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('[data-testid="round-bonus-empty"]')?.textContent).toContain(
+      PT_BR.game.noBonusInRound,
+    );
+    const seat1Row = container.querySelector('[data-testid="round-breakdown"] [data-side-key="1"]');
+    expect(seat1Row?.querySelector('[data-metric="plays"]')?.textContent).toContain('15');
+    expect(seat1Row?.querySelector('[data-metric="bonus"]')?.textContent).toContain('0');
+    expect(seat1Row?.querySelector('[data-metric="leftover"]')?.textContent).toContain('25');
+
+    // Pairs mode P6 fixture
+    const p6 = createBonusScenarioFixture('P6');
+    const pairsRoom = createLobbyRoomFixture({
+      status: 'playing',
+      config: { ...room.config, teamMode: 'pairs' },
+      players: [
+        { seat: 0, nickname: 'Você', connected: true, team: 0 },
+        { seat: 1, nickname: 'Ana', connected: true, team: 1 },
+        { seat: 2, nickname: 'Bruno', connected: true, team: 0 },
+        { seat: 3, nickname: 'Carla', connected: true, team: 1 },
+      ],
+    });
+    mount(
+      <RoundEndModal
+        game={p6.view}
+        room={pairsRoom}
+        onNextRound={vi.fn()}
+      />,
+    );
+
+    const bonusSection = container.querySelector('[data-testid="round-bonus-totals"]');
+    expect(bonusSection?.textContent).toContain(PT_BR.game.teamA);
+    expect(bonusSection?.textContent).toContain('+20 pts');
+  });
+
+  it('integrates MockServer P1–P7 and stacking bonus scenarios with GameScreen UI', async () => {
+    for (const scenarioId of BONUS_SCENARIO_IDS) {
+      const store = createAppStore(createMemoryStorage());
+      const mock = new MockServer();
+      mock.onMessage((msg) => {
+        store.getState().applyServerMessage(msg);
+      });
+
+      const created = await mock.createRoom({ nickname: 'Você', modeId: 'cinco-pontos-familia' });
+      store.getState().setSession({
+        roomCode: created.roomCode,
+        playerToken: created.playerToken,
+        seat: created.seat,
+        nickname: 'Você',
+      });
+      mock.connect(created.roomCode, created.playerToken);
+
+      mount(<GameScreen client={mock} store={store} />);
+
+      act(() => {
+        mock.simulateBonusScenario(scenarioId);
+      });
+
+      expect(store.getState().game?.phase).toBe('round-over');
+      expect(container.querySelector('[data-testid="round-breakdown"]')).not.toBeNull();
+      if (scenarioId === 'P3b') {
+        expect(container.querySelector('[data-testid="round-bonus-empty"]')).not.toBeNull();
+      } else {
+        const expectedBonuses = createBonusScenarioFixture(scenarioId).events.filter(
+          (ev) => ev.type === 'bonus',
+        );
+        expect(container.querySelectorAll('[data-testid="bonus-toast"]')).toHaveLength(
+          expectedBonuses.length,
+        );
+      }
+
+      act(() => {
+        render(null, container);
+      });
+    }
   });
 });

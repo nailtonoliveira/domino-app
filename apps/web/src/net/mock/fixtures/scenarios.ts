@@ -7,12 +7,15 @@ import {
   type BoardView,
   type BonusEvent,
   type ChatServerMessage,
+  type GameEvent,
   type PieceId,
   type PlayerView,
   type PlayerViewAids,
   type PresenceMessage,
+  type RoundResult,
   type Score,
   type Seat,
+  type TeamMode,
 } from '@domino/protocol';
 import { DEFAULT_AIDS_CONFIG } from './modes';
 
@@ -382,6 +385,314 @@ export function createBonusRoundEndViewFixture(seq = 14): PlayerView {
     },
     canDraw: false,
     canPass: false,
+  };
+}
+
+/** GW6 — Bonus scenarios covering rules vectors P1–P7 and simultaneous stacking. */
+export type BonusScenarioId =
+  | 'P1'
+  | 'P2'
+  | 'P3'
+  | 'P3b'
+  | 'P4'
+  | 'P5'
+  | 'P6'
+  | 'P7'
+  | 'stacking';
+
+export const BONUS_SCENARIO_IDS: readonly BonusScenarioId[] = [
+  'P1',
+  'P2',
+  'P3',
+  'P3b',
+  'P4',
+  'P5',
+  'P6',
+  'P7',
+  'stacking',
+];
+
+export interface BonusScenarioFixture {
+  id: BonusScenarioId;
+  description: string;
+  teamMode: TeamMode;
+  playerCount: number;
+  events: GameEvent[];
+  view: PlayerView;
+}
+
+interface BonusScenarioSpec {
+  description: string;
+  teamMode: TeamMode;
+  playerCount: number;
+  result: RoundResult;
+  scores: Score[];
+  actionEvents: GameEvent[];
+}
+
+function seatRecord<T>(partial: Partial<Record<Seat, T>>): Record<Seat, T> {
+  return partial as Record<Seat, T>;
+}
+
+function buildBonusScenarioSpecs(): Record<BonusScenarioId, BonusScenarioSpec> {
+  const defaultHandTotals: Record<Seat, number> = { 0: 0, 1: 11, 2: 14, 3: 20 };
+  const makeIndividualScores = (s0: number, s1 = 0, s2 = 0, s3 = 0): Score[] => [
+    { key: 'seat-0', label: 'Você', seats: [0], points: s0 },
+    { key: 'seat-1', label: 'Ana', seats: [1], points: s1 },
+    { key: 'seat-2', label: 'Bruno', seats: [2], points: s2 },
+    { key: 'seat-3', label: 'Carla', seats: [3], points: s3 },
+  ];
+
+  return {
+    P1: {
+      description: 'Passe simples (+20) creditado quando o próximo jogador joga',
+      teamMode: 'individual',
+      playerCount: 4,
+      scores: makeIndividualScores(65),
+      result: {
+        kind: 'domino',
+        winnerSeats: [0],
+        pointsAwarded: 45,
+        handTotals: defaultHandTotals,
+        bonusTotals: { 0: 20 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '0-3', arm: 'left' },
+        { type: 'passed', seat: 1 },
+        { type: 'played', seat: 2, pieceId: '2-5', arm: 'right' },
+        { type: 'bonus', seat: 0, team: null, kind: 'pass', points: 20, note: 'P1 Passe' },
+      ],
+    },
+    P2: {
+      description: 'Sequência de 2 passes credita apenas um +20 (sem repetir)',
+      teamMode: 'individual',
+      playerCount: 4,
+      scores: makeIndividualScores(65),
+      result: {
+        kind: 'domino',
+        winnerSeats: [0],
+        pointsAwarded: 45,
+        handTotals: defaultHandTotals,
+        bonusTotals: { 0: 20 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '0-3', arm: 'left' },
+        { type: 'passed', seat: 1 },
+        { type: 'passed', seat: 2 },
+        { type: 'played', seat: 3, pieceId: '3-5', arm: 'right' },
+        { type: 'bonus', seat: 0, team: null, kind: 'pass', points: 20, note: 'P2 Passe único' },
+      ],
+    },
+    P3: {
+      description: 'Todos os outros N-1=3 jogadores passaram -> +50 Todos passaram',
+      teamMode: 'individual',
+      playerCount: 4,
+      scores: makeIndividualScores(95),
+      result: {
+        kind: 'domino',
+        winnerSeats: [0],
+        pointsAwarded: 45,
+        handTotals: defaultHandTotals,
+        bonusTotals: { 0: 50 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '0-3', arm: 'left' },
+        { type: 'passed', seat: 1 },
+        { type: 'passed', seat: 2 },
+        { type: 'passed', seat: 3 },
+        { type: 'played', seat: 0, pieceId: '2-5', arm: 'right' },
+        {
+          type: 'bonus',
+          seat: 0,
+          team: null,
+          kind: 'all-others-pass',
+          points: 50,
+          note: 'P3 Todos passaram',
+        },
+      ],
+    },
+    P3b: {
+      description: 'Jogo fechado (trancada) cancela bônus pendentes (cancelOnBlock)',
+      teamMode: 'individual',
+      playerCount: 4,
+      scores: makeIndividualScores(0, 25, 0, 0),
+      result: {
+        kind: 'blocked',
+        winnerSeats: [1],
+        pointsAwarded: 25,
+        handTotals: { 0: 12, 1: 6, 2: 14, 3: 18 },
+        bonusTotals: {},
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '0-3', arm: 'left' },
+        { type: 'passed', seat: 1 },
+        { type: 'passed', seat: 2 },
+        { type: 'passed', seat: 3 },
+        { type: 'passed', seat: 0 },
+      ],
+    },
+    P4: {
+      description: 'Duas cadeias independentes de passe (+20 para assento 0 e +20 para assento 2)',
+      teamMode: 'individual',
+      playerCount: 4,
+      scores: makeIndividualScores(65, 0, 20, 0),
+      result: {
+        kind: 'domino',
+        winnerSeats: [0],
+        pointsAwarded: 45,
+        handTotals: defaultHandTotals,
+        bonusTotals: { 0: 20, 2: 20 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '0-3', arm: 'left' },
+        { type: 'passed', seat: 1 },
+        { type: 'played', seat: 2, pieceId: '2-5', arm: 'right' },
+        { type: 'bonus', seat: 0, team: null, kind: 'pass', points: 20 },
+        { type: 'passed', seat: 3 },
+        { type: 'played', seat: 0, pieceId: '1-4', arm: 'left' },
+        { type: 'bonus', seat: 2, team: null, kind: 'pass', points: 20 },
+      ],
+    },
+    P5: {
+      description: 'Partida N=2 jogadores: 1 passe seguido de jogada -> +50 Todos passaram',
+      teamMode: 'individual',
+      playerCount: 2,
+      scores: [
+        { key: 'seat-0', label: 'Você', seats: [0], points: 65 },
+        { key: 'seat-1', label: 'Ana', seats: [1], points: 0 },
+      ],
+      result: {
+        kind: 'domino',
+        winnerSeats: [0],
+        pointsAwarded: 15,
+        handTotals: seatRecord({ 0: 0, 1: 13 }),
+        bonusTotals: { 0: 50 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '0-3', arm: 'left' },
+        { type: 'passed', seat: 1 },
+        { type: 'played', seat: 0, pieceId: '2-5', arm: 'right' },
+        { type: 'bonus', seat: 0, team: null, kind: 'all-others-pass', points: 50 },
+      ],
+    },
+    P6: {
+      description: 'Modo em duplas (0&2 vs 1&3): bônus de passe atribuído à Dupla A',
+      teamMode: 'pairs',
+      playerCount: 4,
+      scores: [
+        { key: 'team-0', label: 'Dupla A', seats: [0, 2], points: 65 },
+        { key: 'team-1', label: 'Dupla B', seats: [1, 3], points: 10 },
+      ],
+      result: {
+        kind: 'domino',
+        winnerSeats: [0, 2],
+        pointsAwarded: 30,
+        handTotals: defaultHandTotals,
+        bonusTotals: { 0: 20 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '0-3', arm: 'left' },
+        { type: 'passed', seat: 1 },
+        { type: 'played', seat: 2, pieceId: '2-5', arm: 'right' },
+        { type: 'bonus', seat: 0, team: 0, kind: 'pass', points: 20 },
+      ],
+    },
+    P7: {
+      description: 'Bateu com carro (5-5) -> +20 Bateu com carro',
+      teamMode: 'individual',
+      playerCount: 4,
+      scores: makeIndividualScores(65),
+      result: {
+        kind: 'domino',
+        winnerSeats: [0],
+        pointsAwarded: 45,
+        handTotals: defaultHandTotals,
+        bonusTotals: { 0: 20 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '5-5', arm: 'right' },
+        { type: 'bonus', seat: 0, team: null, kind: 'win-with-double', points: 20 },
+      ],
+    },
+    stacking: {
+      description: 'Múltiplos bônus e pontuação na mesma jogada (stacking sem sobrescrever)',
+      teamMode: 'individual',
+      playerCount: 4,
+      scores: makeIndividualScores(150),
+      result: {
+        kind: 'domino',
+        winnerSeats: [0],
+        pointsAwarded: 45,
+        handTotals: defaultHandTotals,
+        bonusTotals: { 0: 90 },
+      },
+      actionEvents: [
+        { type: 'played', seat: 0, pieceId: '5-5', arm: 'right' },
+        { type: 'scored', seat: 0, team: null, points: 15, ends: [5, 5] },
+        { type: 'bonus', seat: 0, team: null, kind: 'pass', points: 20 },
+        { type: 'bonus', seat: 0, team: null, kind: 'all-others-pass', points: 50 },
+        { type: 'bonus', seat: 0, team: null, kind: 'win-with-double', points: 20 },
+      ],
+    },
+  };
+}
+
+/** Builds a protocol-valid fixture for any GW6 bonus scenario (P1–P7 + stacking). */
+export function createBonusScenarioFixture(
+  id: BonusScenarioId,
+  seq = 14,
+): BonusScenarioFixture {
+  const spec = buildBonusScenarioSpecs()[id];
+  const board = cloneBoardView(DEFAULT_MID_BOARD);
+  const isTwoPlayers = spec.playerCount === 2;
+  const isBlocked = spec.result.kind === 'blocked';
+
+  const handCounts: Record<Seat, number> = isTwoPlayers
+    ? seatRecord({ 0: 0, 1: 3 })
+    : { 0: isBlocked ? 2 : 0, 1: 2, 2: 2, 3: 3 };
+
+  const finalHands: Record<Seat, PieceId[]> = isTwoPlayers
+    ? seatRecord({ 0: [], 1: ['0-5', '2-4', '1-1'] })
+    : {
+        0: isBlocked ? ['0-6', '3-3'] : [],
+        1: ['0-5', '2-4'],
+        2: ['3-4', '2-5'],
+        3: ['4-5', '5-5', '0-1'],
+      };
+
+  const view: PlayerView = {
+    seq,
+    phase: 'round-over',
+    round: 1,
+    mySeat: 0,
+    turnSeat: null,
+    myHand: isBlocked ? ['0-6', '3-3'] : [],
+    board,
+    handCounts,
+    boneyardCount: 0,
+    scores: spec.scores,
+    targetPoints: 150,
+    lastResult: spec.result,
+    finalHands,
+    aids: {
+      endsSum: board.endsSum,
+      boneyardCount: 0,
+      handCounts,
+    },
+    canDraw: false,
+    canPass: false,
+  };
+
+  return {
+    id,
+    description: spec.description,
+    teamMode: spec.teamMode,
+    playerCount: spec.playerCount,
+    events: [
+      ...spec.actionEvents,
+      { type: 'round-ended', result: spec.result },
+    ],
+    view,
   };
 }
 
