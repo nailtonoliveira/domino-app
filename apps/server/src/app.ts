@@ -1,58 +1,68 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import type { HealthResponse } from '@domino/protocol';
-import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { loadConfig, type ServerConfig } from './config.js';
+import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.js';
+import { registerSecurityHeaders } from './http/security.js';
+import { registerStaticRoutes } from './http/static.js';
+
+export const LOG_REDACT_PATHS: string[] = [
+  'password',
+  'token',
+  'authorization',
+  'cookie',
+  'req.headers.authorization',
+  'req.headers.cookie',
+  '*.password',
+  '*.token',
+  '*.hand',
+  '*.tiles',
+];
+
+export interface BuildServerOptions {
+  logger?: boolean | { level: string; stream?: NodeJS.WritableStream };
+  metrics?: HealthMetricsProvider;
+}
 
 export interface BuildAppOptions {
-  logger?: boolean | { level: string };
+  logger?: boolean | { level: string; stream?: NodeJS.WritableStream };
 }
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url));
-const defaultWebDistDir = path.resolve(currentDir, '../../web/dist');
+/** Builds and configures the Fastify server instance from a validated ServerConfig. */
+export async function buildServer(
+  config: ServerConfig,
+  options: BuildServerOptions = {},
+): Promise<FastifyInstance> {
+  const loggerConfig =
+    options.logger === false
+      ? false
+      : {
+          level:
+            typeof options.logger === 'object' ? options.logger.level : config.logLevel,
+          ...(typeof options.logger === 'object' && options.logger.stream
+            ? { stream: options.logger.stream }
+            : {}),
+          redact: {
+            paths: LOG_REDACT_PATHS,
+            censor: '[REDACTED]',
+          },
+        };
 
-function isApiOrWsPath(url: string): boolean {
-  const pathname = url.split('?')[0] ?? url;
-  return (
-    pathname === '/api' ||
-    pathname.startsWith('/api/') ||
-    pathname === '/ws' ||
-    pathname.startsWith('/ws/')
-  );
-}
-
-/** Builds and configures the Fastify application instance. */
-export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: options.logger ?? false,
+    logger: loggerConfig,
+    trustProxy: config.trustProxy,
   });
 
   await app.register(fastifyWebsocket);
 
-  app.get('/api/health', async (): Promise<HealthResponse> => {
-    return { ok: true };
-  });
-
-  if (fs.existsSync(defaultWebDistDir)) {
-    await app.register(fastifyStatic, {
-      root: defaultWebDistDir,
-      prefix: '/',
-    });
-
-    app.setNotFoundHandler(async (request, reply) => {
-      if (request.method === 'GET' && !isApiOrWsPath(request.url)) {
-        return reply.sendFile('index.html');
-      }
-      return reply.code(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Not found',
-        },
-      });
-    });
-  }
+  registerSecurityHeaders(app);
+  registerHealthRoutes(app, options.metrics);
+  registerStaticRoutes(app, config.staticDir);
 
   return app;
+}
+
+/** Convenience wrapper that loads default config and builds the server. */
+export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
+  const config = loadConfig();
+  return buildServer(config, options);
 }

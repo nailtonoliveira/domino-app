@@ -1,21 +1,10 @@
-import { buildApp } from './app.js';
-
-const port = Number(process.env.PORT) || 3000;
-const host = process.env.HOST || '0.0.0.0';
-const logLevel = process.env.LOG_LEVEL || 'info';
-
-const app = await buildApp({ logger: { level: logLevel } });
-
-const shutdown = async (): Promise<void> => {
-  await app.close();
-  process.exit(0);
-};
-
-process.on('SIGINT', () => {
-  void shutdown();
-});
-process.on('SIGTERM', () => {
-  void shutdown();
-});
-
-await app.listen({ port, host });
+export { buildApp, buildServer, LOG_REDACT_PATHS, type BuildAppOptions, type BuildServerOptions } from './app.js';
+export { loadConfig, VALID_LOG_LEVELS, type LogLevel, type ServerConfig } from './config.js';
+export {
+  registerHealthRoutes,
+  type HealthMetricsProvider,
+  type HealthStatusResponse,
+} from './http/health.js';
+export { CONTENT_SECURITY_POLICY, registerSecurityHeaders } from './http/security.js';
+export { registerStaticRoutes } from './http/static.js';
+export { getLanUrls } from './infra/network.js';

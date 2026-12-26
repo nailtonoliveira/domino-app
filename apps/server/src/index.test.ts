@@ -9,7 +9,7 @@ describe('@domino/server', () => {
     await app.close();
   });
 
-  it('GET /api/health returns 200 and { ok: true }', async () => {
+  it('GET /api/health returns 200 and health payload', async () => {
     const app = await appPromise;
     const response = await app.inject({
       method: 'GET',
@@ -17,6 +17,12 @@ describe('@domino/server', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ ok: true });
+    expect(response.json()).toEqual({
+      ok: true,
+      status: 'ok',
+      uptimeSec: expect.any(Number),
+      rooms: 0,
+      connections: 0,
+    });
   });
 });
