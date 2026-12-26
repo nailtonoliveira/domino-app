@@ -55,3 +55,5 @@ export {
   RuleSetSchema,
   validateRuleSet,
 } from './ruleset/schema.js';
+export { ALLOWED_OPTION_PATHS, isAllowedOptionPath } from './ruleset/paths.js';
+export { applyOptions } from './ruleset/options.js';

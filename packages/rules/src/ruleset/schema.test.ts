@@ -622,3 +622,228 @@ describe('RuleSet v2 schema validation (GR0)', () => {
     expect(report.stuck).toBe(0);
   });
 });
+
+describe('RuleSet v2 semantic & combination validation (GR1)', () => {
+  it('enforces players.min <= players.max and PAIRS_REQUIRES_4_PLAYERS', () => {
+    const base = makeFamiliaRuleSet();
+
+    const minGtMax = validateRuleSet({
+      ...base,
+      players: { min: 4, max: 3, teamModes: ['individual'] },
+    });
+    expect(minGtMax.ok).toBe(false);
+    if (!minGtMax.ok) {
+      expect(minGtMax.errors.some((e) => e.code === 'PLAYERS_MIN_EXCEEDS_MAX')).toBe(true);
+    }
+
+    const pairsWith3 = validateRuleSet({
+      ...base,
+      players: { min: 2, max: 3, teamModes: ['individual', 'pairs'] },
+    });
+    expect(pairsWith3.ok).toBe(false);
+    if (!pairsWith3.ok) {
+      expect(pairsWith3.errors.some((e) => e.code === 'PAIRS_REQUIRES_4_PLAYERS')).toBe(true);
+    }
+
+    const pairsWith2 = validateRuleSet({
+      ...base,
+      players: { min: 2, max: 2, teamModes: ['pairs'] },
+    });
+    expect(pairsWith2.ok).toBe(false);
+    if (!pairsWith2.ok) {
+      expect(pairsWith2.errors.some((e) => e.code === 'PAIRS_REQUIRES_4_PLAYERS')).toBe(true);
+    }
+
+    const individualWith3 = validateRuleSet({
+      ...base,
+      players: { min: 2, max: 3, teamModes: ['individual'] },
+    });
+    expect(individualWith3.ok).toBe(true);
+  });
+
+  it('enforces boneyard >= 2 when drawEnabled is true and allows valid hand sizes', () => {
+    const base = makeFamiliaRuleSet();
+
+    const drawTooBig = validateRuleSet({
+      ...base,
+      players: { min: 2, max: 4, teamModes: ['individual'] },
+      deal: { drawEnabled: true, handSize: { drawOff: 7, drawOn: 7 } },
+    });
+    expect(drawTooBig.ok).toBe(false);
+    if (!drawTooBig.ok) {
+      expect(drawTooBig.errors.some((e) => e.code === 'BONEYARD_TOO_SMALL')).toBe(true);
+    }
+
+    const drawValid = validateRuleSet({
+      ...base,
+      players: { min: 2, max: 4, teamModes: ['individual', 'pairs'] },
+      deal: { drawEnabled: true, handSize: { drawOff: 7, drawOn: 5 } },
+    });
+    expect(drawValid.ok).toBe(true);
+
+    const draw3Players7Tiles = validateRuleSet({
+      ...base,
+      players: { min: 2, max: 3, teamModes: ['individual'] },
+      deal: { drawEnabled: true, handSize: { drawOff: 7, drawOn: 7 } },
+    });
+    expect(draw3Players7Tiles.ok).toBe(true);
+
+    const drawOff4Players7Tiles = validateRuleSet({
+      ...base,
+      players: { min: 2, max: 4, teamModes: ['individual', 'pairs'] },
+      deal: { drawEnabled: false, handSize: { drawOff: 7, drawOn: 7 } },
+    });
+    expect(drawOff4Players7Tiles.ok).toBe(true);
+  });
+
+  it('rejects disallowed option bind paths across boolean, enum, and number options', () => {
+    const base = makeFamiliaRuleSet();
+    const disallowedPaths = [
+      '/schemaVersion',
+      '/display/name',
+      '/players/max',
+      '/__proto__/x',
+      '/bonuses/passChain/cancelOnBlock',
+    ];
+
+    for (const badPath of disallowedPaths) {
+      const boolRes = validateRuleSet({
+        ...base,
+        roomOptions: [
+          {
+            key: 'badBool',
+            label: 'Bad Bool',
+            type: 'boolean',
+            default: false,
+            binds: {
+              type: 'boolean',
+              true: [{ path: badPath, value: true }],
+              false: [],
+            },
+          },
+        ],
+      });
+      expect(boolRes.ok).toBe(false);
+      if (!boolRes.ok) {
+        expect(boolRes.errors.some((e) => e.code === 'DISALLOWED_OPTION_PATH')).toBe(true);
+      }
+
+      const enumRes = validateRuleSet({
+        ...base,
+        roomOptions: [
+          {
+            key: 'badEnum',
+            label: 'Bad Enum',
+            type: 'enum',
+            default: 'a',
+            choices: [{ value: 'a', label: 'A' }],
+            binds: {
+              type: 'enum',
+              byValue: { a: [{ path: badPath, value: 1 }] },
+            },
+          },
+        ],
+      });
+      expect(enumRes.ok).toBe(false);
+      if (!enumRes.ok) {
+        expect(enumRes.errors.some((e) => e.code === 'DISALLOWED_OPTION_PATH')).toBe(true);
+      }
+
+      const numRes = validateRuleSet({
+        ...base,
+        roomOptions: [
+          {
+            key: 'badNum',
+            label: 'Bad Num',
+            type: 'number',
+            default: 100,
+            min: 50,
+            max: 200,
+            step: 50,
+            binds: {
+              type: 'number',
+              paths: [badPath],
+            },
+          },
+        ],
+      });
+      expect(numRes.ok).toBe(false);
+      if (!numRes.ok) {
+        expect(numRes.errors.some((e) => e.code === 'DISALLOWED_OPTION_PATH')).toBe(true);
+      }
+    }
+  });
+
+  it('requires every enum choice in binds.byValue and step-aligned number defaults', () => {
+    const base = makeFamiliaRuleSet();
+
+    const missingBindRes = validateRuleSet({
+      ...base,
+      roomOptions: [
+        {
+          key: 'meta',
+          label: 'Meta',
+          type: 'enum',
+          default: '50',
+          choices: [
+            { value: '50', label: '50' },
+            { value: '100', label: '100' },
+          ],
+          binds: {
+            type: 'enum',
+            byValue: {
+              '50': [{ path: '/match/targetPoints', value: 50 }],
+            },
+          },
+        },
+      ],
+    });
+    expect(missingBindRes.ok).toBe(false);
+    if (!missingBindRes.ok) {
+      expect(missingBindRes.errors.some((e) => e.code === 'MISSING_OPTION_BIND')).toBe(true);
+    }
+
+    const unalignedDefaultRes = validateRuleSet({
+      ...base,
+      roomOptions: [
+        {
+          key: 'target',
+          label: 'Target',
+          type: 'number',
+          default: 75,
+          min: 50,
+          max: 200,
+          step: 50,
+          binds: {
+            type: 'number',
+            paths: ['/match/targetPoints'],
+          },
+        },
+      ],
+    });
+    expect(unalignedDefaultRes.ok).toBe(false);
+    if (!unalignedDefaultRes.ok) {
+      expect(unalignedDefaultRes.errors.some((e) => e.code === 'UNALIGNED_OPTION_DEFAULT')).toBe(true);
+    }
+
+    const emptyPathsRes = validateRuleSet({
+      ...base,
+      roomOptions: [
+        {
+          key: 'target',
+          label: 'Target',
+          type: 'number',
+          default: 100,
+          min: 50,
+          max: 200,
+          step: 50,
+          binds: {
+            type: 'number',
+            paths: [],
+          },
+        },
+      ],
+    });
+    expect(emptyPathsRes.ok).toBe(false);
+  });
+});

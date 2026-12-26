@@ -334,8 +334,8 @@ export type FirstRoundOpeningRule =
 export type RuleSet = {
   schemaVersion: 2;
   players: {
-    min: 2;
-    max: 4;
+    min: number;
+    max: number;
     teamModes: TeamMode[];
   };
   deal: {

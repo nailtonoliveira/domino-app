@@ -10,6 +10,7 @@ import type {
   RuleValidationError,
   ValidationResult,
 } from '../types.js';
+import { isAllowedOptionPath } from './paths.js';
 import {
   BLOCKED_MIN_POINTS_MAX,
   BLOCKED_MIN_POINTS_MIN,
@@ -131,6 +132,32 @@ const NumberRoomOptionSchema = z
   })
   .strict();
 
+const STEP_ALIGNMENT_EPSILON = 1e-9;
+
+/** Checks whether `value` aligns with `step` starting from `base`. */
+export function isStepAligned(value: number, base: number, step: number): boolean {
+  const ratio = (value - base) / step;
+  return Math.abs(ratio - Math.round(ratio)) < STEP_ALIGNMENT_EPSILON;
+}
+
+function validateBindPaths(
+  binds: readonly Bind[],
+  basePath: (string | number)[],
+  ctx: z.RefinementCtx,
+): void {
+  for (let i = 0; i < binds.length; i++) {
+    const bind = binds[i]!;
+    if (!isAllowedOptionPath(bind.path)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...basePath, i, 'path'],
+        params: { errorCode: 'DISALLOWED_OPTION_PATH' },
+        message: `Option bind path "${bind.path}" is not in the allowlist.`,
+      });
+    }
+  }
+}
+
 /** Strict schema for a room option definition. */
 export const RoomOptionDefSchema: z.ZodType<RoomOptionDef, z.ZodTypeDef, unknown> = z
   .discriminatedUnion('type', [
@@ -139,6 +166,12 @@ export const RoomOptionDefSchema: z.ZodType<RoomOptionDef, z.ZodTypeDef, unknown
     NumberRoomOptionSchema,
   ])
   .superRefine((opt, ctx) => {
+    if (opt.type === 'boolean') {
+      validateBindPaths(opt.binds.true, ['binds', 'true'], ctx);
+      validateBindPaths(opt.binds.false, ['binds', 'false'], ctx);
+      return;
+    }
+
     if (opt.type === 'enum') {
       const seenValues = new Set<string>();
       for (let i = 0; i < opt.choices.length; i++) {
@@ -161,7 +194,18 @@ export const RoomOptionDefSchema: z.ZodType<RoomOptionDef, z.ZodTypeDef, unknown
         });
       }
 
-      for (const key of Object.keys(opt.binds.byValue)) {
+      for (const choiceValue of seenValues) {
+        if (!Object.prototype.hasOwnProperty.call(opt.binds.byValue, choiceValue)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['binds', 'byValue', choiceValue],
+            params: { errorCode: 'MISSING_OPTION_BIND' },
+            message: `Choice "${choiceValue}" must have an entry in binds.byValue.`,
+          });
+        }
+      }
+
+      for (const [key, binds] of Object.entries(opt.binds.byValue)) {
         if (!seenValues.has(key)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -169,6 +213,7 @@ export const RoomOptionDefSchema: z.ZodType<RoomOptionDef, z.ZodTypeDef, unknown
             message: `Bind key "${key}" does not match any declared choice.`,
           });
         }
+        validateBindPaths(binds, ['binds', 'byValue', key], ctx);
       }
       return;
     }
@@ -194,6 +239,29 @@ export const RoomOptionDefSchema: z.ZodType<RoomOptionDef, z.ZodTypeDef, unknown
           path: ['default'],
           message: `Default (${opt.default}) must be <= max (${opt.max}).`,
         });
+      }
+      if (
+        opt.step !== undefined &&
+        opt.min !== undefined &&
+        !isStepAligned(opt.default, opt.min, opt.step)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['default'],
+          params: { errorCode: 'UNALIGNED_OPTION_DEFAULT' },
+          message: `Default (${opt.default}) must align with min (${opt.min}) and step (${opt.step}).`,
+        });
+      }
+      for (let i = 0; i < opt.binds.paths.length; i++) {
+        const bindPath = opt.binds.paths[i]!;
+        if (!isAllowedOptionPath(bindPath)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['binds', 'paths', i],
+            params: { errorCode: 'DISALLOWED_OPTION_PATH' },
+            message: `Option bind path "${bindPath}" is not in the allowlist.`,
+          });
+        }
       }
     }
   });
@@ -237,8 +305,8 @@ export const RuleSetSchema: z.ZodType<RuleSet, z.ZodTypeDef, unknown> = z
     schemaVersion: z.literal(2),
     players: z
       .object({
-        min: z.literal(PLAYERS_MIN),
-        max: z.literal(PLAYERS_MAX),
+        min: z.number().int().min(PLAYERS_MIN).max(PLAYERS_MAX),
+        max: z.number().int().min(PLAYERS_MIN).max(PLAYERS_MAX),
         teamModes: z
           .array(z.enum(['individual', 'pairs']))
           .min(1)
@@ -372,18 +440,61 @@ export const RuleSetSchema: z.ZodType<RuleSet, z.ZodTypeDef, unknown> = z
       })
       .strict(),
   })
-  .strict();
+  .strict()
+  .superRefine((rs, ctx) => {
+    if (rs.players.min > rs.players.max) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['players', 'min'],
+        params: { errorCode: 'PLAYERS_MIN_EXCEEDS_MAX' },
+        message: `players.min (${rs.players.min}) cannot exceed players.max (${rs.players.max}).`,
+      });
+    }
+
+    if (rs.players.teamModes.includes('pairs') && rs.players.max !== 4) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['players', 'teamModes'],
+        params: { errorCode: 'PAIRS_REQUIRES_4_PLAYERS' },
+        message: 'Pairs team mode requires players.max to be 4.',
+      });
+    }
+
+    if (!rs.deal.drawEnabled && rs.players.max * rs.deal.handSize.drawOff > 28) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['deal', 'handSize', 'drawOff'],
+        params: { errorCode: 'HAND_TOO_BIG' },
+        message: `Total dealt tiles (${rs.players.max * rs.deal.handSize.drawOff}) exceeds 28.`,
+      });
+    }
+
+    if (rs.deal.drawEnabled && 28 - rs.players.max * rs.deal.handSize.drawOn < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['deal', 'handSize', 'drawOn'],
+        params: { errorCode: 'BONEYARD_TOO_SMALL' },
+        message: `Boneyard size (${28 - rs.players.max * rs.deal.handSize.drawOn}) must be at least 2 when draw is enabled.`,
+      });
+    }
+  });
 
 function formatIssuePath(path: readonly (string | number)[]): string {
   return path.map(String).join('.');
 }
 
 function mapZodIssues(issues: readonly z.ZodIssue[]): RuleValidationError[] {
-  return issues.map((issue) => ({
-    path: formatIssuePath(issue.path),
-    code: issue.code,
-    message: issue.message,
-  }));
+  return issues.map((issue) => {
+    const customCode =
+      issue.code === z.ZodIssueCode.custom && typeof issue.params?.errorCode === 'string'
+        ? issue.params.errorCode
+        : issue.code;
+    return {
+      path: formatIssuePath(issue.path),
+      code: customCode,
+      message: issue.message,
+    };
+  });
 }
 
 /**
