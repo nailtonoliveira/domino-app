@@ -1,3 +1,4 @@
+import type { RoomCode } from '@domino/protocol';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type ServerConfig } from './config.js';
@@ -9,6 +10,7 @@ import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.
 import { registerRoomRoutes } from './http/rooms.js';
 import { registerSecurityHeaders } from './http/security.js';
 import { registerStaticRoutes } from './http/static.js';
+import { RoomCleanupJob } from './infra/cleanup.js';
 import { InMemoryRepository } from './infra/memory.js';
 import type { Clock } from './infra/rate-limiter.js';
 import type { PlayerRecord, Repository, RoomRecord } from './infra/repository.js';
@@ -59,6 +61,9 @@ export interface BuildServerOptions {
   onWsDisconnect?: (ctx: AuthenticatedContext) => void | Promise<void>;
   wsHelloTimeoutMs?: number;
   wsMaxPayloadBytes?: number;
+  cleanupJob?: RoomCleanupJob | boolean;
+  cleanupIntervalMs?: number;
+  emptyLobbyTtlMs?: number;
 }
 
 export interface BuildAppOptions {
@@ -213,7 +218,33 @@ export async function buildServer(
   });
   registerStaticRoutes(app, config.staticDir);
 
+  const shouldEnableCleanup =
+    options.cleanupJob instanceof RoomCleanupJob
+      ? true
+      : options.cleanupJob ?? options.scheduler === undefined;
+
+  const cleanupJob =
+    options.cleanupJob instanceof RoomCleanupJob
+      ? options.cleanupJob
+      : shouldEnableCleanup
+        ? new RoomCleanupJob({
+            repo,
+            scheduler,
+            config,
+            intervalMs: options.cleanupIntervalMs,
+            emptyLobbyTtlMs: options.emptyLobbyTtlMs,
+            onRoomDeleted: (roomCode: RoomCode) => {
+              lobbyService.cancelRoomTimers(roomCode);
+              chatService.cleanupRoom(roomCode);
+              gameSessionService.cleanupRoom(roomCode);
+              connections.closeRoom(roomCode, 1000, 'ROOM_EXPIRED');
+            },
+          })
+        : undefined;
+  cleanupJob?.start();
+
   app.addHook('onClose', async () => {
+    cleanupJob?.stop();
     gameSessionService.dispose();
   });
 

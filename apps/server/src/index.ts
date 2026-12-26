@@ -25,7 +25,14 @@ export {
   hashToken,
   verifyPassword,
 } from './infra/crypto.js';
+export {
+  DEFAULT_CLEANUP_INTERVAL_MS,
+  DEFAULT_EMPTY_LOBBY_TTL_MS,
+  RoomCleanupJob,
+  type RoomCleanupJobOptions,
+} from './infra/cleanup.js';
 export { InMemoryRepository, RoomCodeExistsError } from './infra/memory.js';
+export { SqliteRepository } from './infra/sqlite.js';
 export { getLanUrls } from './infra/network.js';
 export {
   CREATE_ROOM_RATE_LIMIT,

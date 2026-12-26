@@ -1,9 +1,20 @@
 import { buildServer } from './app.js';
 import { loadConfig } from './config.js';
+import { InMemoryRepository } from './infra/memory.js';
 import { getLanUrls } from './infra/network.js';
+import { SqliteRepository } from './infra/sqlite.js';
 
 const config = loadConfig();
-const app = await buildServer(config);
+const sqliteRepo = config.dbPath ? new SqliteRepository(config.dbPath) : null;
+const repo = sqliteRepo ?? new InMemoryRepository();
+
+let app: Awaited<ReturnType<typeof buildServer>>;
+try {
+  app = await buildServer(config, { repo });
+} catch (err) {
+  sqliteRepo?.close();
+  throw err;
+}
 
 let shuttingDown = false;
 
@@ -15,9 +26,11 @@ const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, 'Shutting down server');
   try {
     await app.close();
+    sqliteRepo?.close();
     process.exit(0);
   } catch (err) {
     app.log.error({ err }, 'Error during server shutdown');
+    sqliteRepo?.close();
     process.exit(1);
   }
 };
