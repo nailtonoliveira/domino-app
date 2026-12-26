@@ -50,6 +50,12 @@ export {
   scoreAfterPlay,
 } from './scoring.js';
 export {
+  resolveBlockedV2,
+  resolveDominoV2,
+  roundScore,
+  scorePlayV2,
+} from './scoring-v2.js';
+export {
   applyAction,
   createGame,
   endGameByAbandon,
