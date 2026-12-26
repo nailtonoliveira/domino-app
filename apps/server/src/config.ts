@@ -1,5 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+export const DEFAULT_ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const MAX_ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const VALID_LOG_LEVELS = [
   'fatal',
@@ -24,6 +28,11 @@ export interface ServerConfig {
   logLevel: LogLevel;
   trustProxy: boolean;
   staticDir: string;
+  adminPassword: string | undefined;
+  adminPasswordHash: string | undefined;
+  adminSessionSecret: string;
+  adminSessionTtlMs: number;
+  adminCookieSecure: boolean;
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -147,6 +156,30 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     env.STATIC_DIR !== undefined && env.STATIC_DIR.trim() !== ''
       ? path.resolve(env.STATIC_DIR.trim())
       : defaultStaticDir;
+  const adminPassword =
+    env.ADMIN_PASSWORD !== undefined && env.ADMIN_PASSWORD.trim() !== ''
+      ? env.ADMIN_PASSWORD
+      : undefined;
+  const adminPasswordHash =
+    env.ADMIN_PASSWORD_HASH !== undefined && env.ADMIN_PASSWORD_HASH.trim() !== ''
+      ? env.ADMIN_PASSWORD_HASH.trim()
+      : undefined;
+  const adminSessionSecret =
+    env.ADMIN_SESSION_SECRET !== undefined && env.ADMIN_SESSION_SECRET.trim() !== ''
+      ? env.ADMIN_SESSION_SECRET
+      : randomBytes(32).toString('hex');
+  const adminSessionTtlMs = parseIntegerInRange(
+    env.ADMIN_SESSION_TTL_MS,
+    'ADMIN_SESSION_TTL_MS',
+    DEFAULT_ADMIN_SESSION_TTL_MS,
+    1,
+    MAX_ADMIN_SESSION_TTL_MS,
+  );
+  const adminCookieSecure = parseBoolean(
+    env.ADMIN_COOKIE_SECURE,
+    'ADMIN_COOKIE_SECURE',
+    env.NODE_ENV === 'production',
+  );
 
   return {
     port,
@@ -159,5 +192,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     logLevel,
     trustProxy,
     staticDir,
+    adminPassword,
+    adminPasswordHash,
+    adminSessionSecret,
+    adminSessionTtlMs,
+    adminCookieSecure,
   };
 }

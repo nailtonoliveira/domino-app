@@ -6,6 +6,7 @@ import { ChatService } from './domain/chat-service.js';
 import { GameSessionService } from './domain/game-session.js';
 import { LobbyService } from './domain/lobby-service.js';
 import { RoomService } from './domain/room-service.js';
+import { registerAdminAuthRoutes } from './http/admin-auth.js';
 import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.js';
 import { registerModeRoutes } from './http/modes.js';
 import { registerRoomRoutes } from './http/rooms.js';
@@ -33,6 +34,10 @@ import {
 export const LOG_REDACT_PATHS: string[] = [
   'password',
   'passwordHash',
+  'adminPassword',
+  'adminPasswordHash',
+  'adminSessionSecret',
+  'csrf',
   'token',
   'playerToken',
   'tokenHash',
@@ -40,8 +45,14 @@ export const LOG_REDACT_PATHS: string[] = [
   'cookie',
   'req.headers.authorization',
   'req.headers.cookie',
+  'req.headers["x-admin-csrf"]',
+  'res.headers["set-cookie"]',
   '*.password',
   '*.passwordHash',
+  '*.adminPassword',
+  '*.adminPasswordHash',
+  '*.adminSessionSecret',
+  '*.csrf',
   '*.token',
   '*.playerToken',
   '*.tokenHash',
@@ -71,6 +82,7 @@ export interface BuildServerOptions {
   cleanupJob?: RoomCleanupJob | boolean;
   cleanupIntervalMs?: number;
   emptyLobbyTtlMs?: number;
+  adminLoginFailDelayMs?: number;
 }
 
 export interface BuildAppOptions {
@@ -198,6 +210,14 @@ export async function buildServer(
   registerHealthRoutes(app, metrics);
   registerModeRoutes(app, modeRepository);
   registerRoomRoutes(app, roomService);
+  registerAdminAuthRoutes(app, {
+    config,
+    modeRepository,
+    clock,
+    ...(options.adminLoginFailDelayMs !== undefined
+      ? { loginFailDelayMs: options.adminLoginFailDelayMs }
+      : {}),
+  });
   registerWsGateway(app, {
     repo,
     connections,
