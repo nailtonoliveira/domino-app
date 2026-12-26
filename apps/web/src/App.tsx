@@ -1,12 +1,14 @@
-import { PROTOCOL_VERSION } from '@domino/protocol';
+import './styles/ui.css';
 import type { JSX } from 'preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
 import { parseRouteParams } from './app/router';
 import { type AppState, appStore, useAppStore } from './app/store';
-import { PT_BR, formatMessage, getErrorMessage } from './i18n/pt-BR';
+import { PT_BR, formatMessage } from './i18n/pt-BR';
 import { createGameClient } from './net/client';
-import { type GameClient, GameClientError } from './net/types';
+import type { GameClient } from './net/types';
+import { HomeScreen } from './ui/screens/HomeScreen';
+import { LobbyScreen } from './ui/screens/LobbyScreen';
 
 export interface AppProps {
   client?: GameClient;
@@ -20,12 +22,8 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
 
   const screen = useAppStore((s) => s.screen, store);
   const connection = useAppStore((s) => s.connection, store);
-  const session = useAppStore((s) => s.session, store);
-  const room = useAppStore((s) => s.room, store);
   const game = useAppStore((s) => s.game, store);
   const errorBanner = useAppStore((s) => s.errorBanner, store);
-
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const state = store.getState();
@@ -48,33 +46,6 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
       unsubConnection();
     };
   }, [client, store]);
-
-  const handleStartMockFlow = async (): Promise<void> => {
-    setBusy(true);
-    store.getState().setErrorBanner(null);
-    try {
-      const created = await client.createRoom({ nickname: 'Você' });
-      store.getState().setSession({
-        roomCode: created.roomCode,
-        playerToken: created.playerToken,
-        seat: created.seat,
-        nickname: 'Você',
-      });
-      client.connect(created.roomCode, created.playerToken);
-    } catch (err) {
-      if (err instanceof GameClientError) {
-        store.getState().setErrorBanner(getErrorMessage(err.code, err.message));
-      } else {
-        store.getState().setErrorBanner(PT_BR.errors.UNKNOWN);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleStartGame = (): void => {
-    client.send({ v: PROTOCOL_VERSION, t: 'start' });
-  };
 
   const handleLeaveRoom = (): void => {
     client.disconnect(true);
@@ -106,75 +77,17 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
         </span>
       </header>
 
-      <main
-        style={{
-          flex: 1,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: 'var(--space-4)',
-        }}
-      >
+      <main class={`app-main${screen === 'home' ? ' app-main--centered' : ''}`}>
         {screen === 'home' ? (
-          <section class="app-card" aria-label={PT_BR.home.screenTitle}>
-            <h1 style={{ margin: '0 0 var(--space-2)', fontSize: 'var(--text-lg)' }}>
-              {PT_BR.app.title}
-            </h1>
-            <p style={{ margin: '0 0 var(--space-6)', color: 'var(--color-text-muted)' }}>
-              {PT_BR.app.subtitle}
-            </p>
-            {routeParams.prefillRoomCode ? (
-              <p style={{ margin: '0 0 var(--space-4)', fontSize: 'var(--text-sm)' }}>
-                {PT_BR.lobby.roomCode}: {routeParams.prefillRoomCode}
-              </p>
-            ) : null}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-              <button
-                type="button"
-                class="app-btn app-btn--primary touch-target"
-                disabled={busy}
-                onClick={() => {
-                  void handleStartMockFlow();
-                }}
-              >
-                {busy ? PT_BR.home.creatingRoom : PT_BR.home.createRoom}
-              </button>
-            </div>
-          </section>
+          <HomeScreen
+            client={client}
+            store={store}
+            prefillRoomCode={routeParams.prefillRoomCode}
+            isMockMode={routeParams.isMockMode}
+          />
         ) : null}
 
-        {screen === 'lobby' ? (
-          <section class="app-card" aria-label={PT_BR.lobby.screenTitle}>
-            <h1 style={{ margin: '0 0 var(--space-2)', fontSize: 'var(--text-lg)' }}>
-              {PT_BR.lobby.screenTitle}
-            </h1>
-            <p style={{ margin: '0 0 var(--space-2)', color: 'var(--color-text-muted)' }}>
-              {PT_BR.lobby.roomCode}: {room?.code ?? session?.roomCode ?? '—'}
-            </p>
-            <p style={{ margin: '0 0 var(--space-4)', fontSize: 'var(--text-sm)' }}>
-              {formatMessage(PT_BR.lobby.playersCount, {
-                count: room?.players.length ?? 0,
-                max: room?.maxPlayers ?? 4,
-              })}
-            </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-              <button
-                type="button"
-                class="app-btn app-btn--primary touch-target"
-                onClick={handleStartGame}
-              >
-                {PT_BR.lobby.startGame}
-              </button>
-              <button
-                type="button"
-                class="app-btn touch-target"
-                onClick={handleLeaveRoom}
-              >
-                {PT_BR.common.leave}
-              </button>
-            </div>
-          </section>
-        ) : null}
+        {screen === 'lobby' ? <LobbyScreen client={client} store={store} /> : null}
 
         {screen === 'game' ? (
           <section class="app-card" aria-label={PT_BR.game.screenTitle}>
