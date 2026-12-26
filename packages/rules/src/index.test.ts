@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { mulberry32 } from './pieces.js';
 import {
   DEFAULT_AIDS_CONFIG,
   DEFAULT_GAME_CONFIG,
@@ -136,31 +137,46 @@ describe('@domino/rules (A0 frozen contract)', () => {
     expect(view.mySeat).toBe(0);
   });
 
-  it('throws "not implemented" for all public stub functions', () => {
+  it('exports working A5/A6 rule functions and keeps A7 suggestBestMove stubbed', () => {
     const emptyBoard: BoardState = { chain: [], ends: null };
-    const stubState: GameState = {
-      schemaVersion: 1,
-      seq: 0,
-      phase: 'playing',
-      round: 1,
-      config: PRESET_INDIVIDUAL,
-      seatsPresent: [0, 1],
-      starterSeat: 0,
-      turnSeat: 0,
-      hands: { 0: [], 1: [], 2: [], 3: [] },
-      boneyard: [],
-      board: emptyBoard,
-      scores: [],
-      consecutivePasses: 0,
-    };
 
     expect(validateConfig(PRESET_INDIVIDUAL, 2)).toEqual([]);
-    expect(() => createGame([0, 1], PRESET_INDIVIDUAL)).toThrow('not implemented');
-    expect(() => applyAction(stubState, { type: 'pass', seat: 0 })).toThrow('not implemented');
-    expect(() => startNextRound(stubState)).toThrow('not implemented');
-    expect(() => getLegalActions(stubState, 0)).toThrow('not implemented');
-    expect(() => projectView(stubState, 0)).toThrow('not implemented');
-    expect(() => endGameByAbandon(stubState, 0)).toThrow('not implemented');
+    const state = createGame([0, 1], PRESET_INDIVIDUAL, mulberry32(1));
+    expect(state.phase).toBe('playing');
+
+    const starter = state.turnSeat as Seat;
+    const legal = getLegalActions(state, starter);
+    expect(legal.plays.length).toBeGreaterThan(0);
+
+    const view = projectView(state, starter);
+    expect(view.mySeat).toBe(starter);
+
+    const firstPlay = legal.plays[0]!;
+    const afterPlay = applyAction(state, {
+      type: 'play',
+      seat: starter,
+      pieceId: firstPlay.pieceId,
+      side: firstPlay.side,
+    });
+    expect('state' in afterPlay).toBe(true);
+
+    const roundOverState: GameState = {
+      ...state,
+      phase: 'round-over',
+      turnSeat: null,
+      lastResult: {
+        kind: 'domino',
+        winnerSeats: [starter],
+        pointsAwarded: 10,
+        handTotals: { 0: 0, 1: 10, 2: 0, 3: 0 },
+      },
+    };
+    const nextRound = startNextRound(roundOverState, mulberry32(2));
+    expect(nextRound.state.round).toBe(2);
+
+    const abandoned = endGameByAbandon(state, 0);
+    expect(abandoned.state.phase).toBe('game-over');
+
     expect(() => suggestBestMove(['6-6'], emptyBoard)).toThrow('not implemented');
   });
 });

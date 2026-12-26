@@ -1,17 +1,4 @@
-import type {
-  Action,
-  ApplyActionResult,
-  BoardState,
-  GameConfig,
-  GameState,
-  LegalActions,
-  PieceId,
-  PlayerView,
-  Rng,
-  Seat,
-  StateTransition,
-  SuggestedMove,
-} from './types.js';
+import type { BoardState, PieceId, SuggestedMove } from './types.js';
 
 export const RULES_VERSION = 1 as const;
 
@@ -51,34 +38,14 @@ export {
   roundToNearest5,
   scoreAfterPlay,
 } from './scoring.js';
-
-export function createGame(
-  _seatsPresent: Seat[],
-  _config: GameConfig,
-  _rng?: Rng,
-): GameState {
-  throw new Error('not implemented');
-}
-
-export function applyAction(_state: GameState, _action: Action): ApplyActionResult {
-  throw new Error('not implemented');
-}
-
-export function startNextRound(_state: GameState, _rng?: Rng): StateTransition {
-  throw new Error('not implemented');
-}
-
-export function getLegalActions(_state: GameState, _seat: Seat): LegalActions {
-  throw new Error('not implemented');
-}
-
-export function projectView(_state: GameState, _seat: Seat): PlayerView {
-  throw new Error('not implemented');
-}
-
-export function endGameByAbandon(_state: GameState, _absentSeat: Seat): StateTransition {
-  throw new Error('not implemented');
-}
+export {
+  applyAction,
+  createGame,
+  endGameByAbandon,
+  getLegalActions,
+  startNextRound,
+} from './game.js';
+export { projectView } from './view.js';
 
 export function suggestBestMove(_hand: PieceId[], _board: BoardState): SuggestedMove | null {
   throw new Error('not implemented');
