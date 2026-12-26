@@ -2,8 +2,8 @@ import type { HealthResponse } from '@domino/protocol';
 import type { FastifyInstance } from 'fastify';
 
 export interface HealthMetricsProvider {
-  getRoomsCount(): number;
-  getConnectionsCount(): number;
+  getRoomsCount(): number | Promise<number>;
+  getConnectionsCount(): number | Promise<number>;
 }
 
 export interface HealthStatusResponse extends HealthResponse {
@@ -28,8 +28,8 @@ export function registerHealthRoutes(
       ok: true,
       status: 'ok',
       uptimeSec: Math.floor(process.uptime()),
-      rooms: metrics.getRoomsCount(),
-      connections: metrics.getConnectionsCount(),
+      rooms: await metrics.getRoomsCount(),
+      connections: await metrics.getConnectionsCount(),
     };
   });
 }

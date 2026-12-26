@@ -40,3 +40,32 @@ export type {
   UpdatePlayerPatch,
   UpdateRoomPatch,
 } from './infra/repository.js';
+export {
+  FakeScheduler,
+  RealScheduler,
+  type Scheduler,
+  type TimerHandle,
+} from './infra/scheduler.js';
+export {
+  ConnectionRegistry,
+  WS_READY_STATE_CONNECTING,
+  WS_READY_STATE_OPEN,
+  type ClientConnection,
+  type WebSocketLike,
+} from './ws/connection-registry.js';
+export {
+  DEFAULT_HELLO_TIMEOUT_MS,
+  DEFAULT_MAX_PAYLOAD_BYTES,
+  isOriginAllowed,
+  registerWsGateway,
+  WS_ACTION_RATE_LIMIT,
+  WS_CLOSE_CODES,
+  WS_FLOOD_RATE_LIMIT,
+  WsActionError,
+  type ActionMessageType,
+  type AuthenticatedContext,
+  type MessageForType,
+  type WsGatewayOptions,
+  type WsMessageHandler,
+  type WsMessageHandlers,
+} from './ws/gateway.js';
