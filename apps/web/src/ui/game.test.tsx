@@ -6,6 +6,7 @@ import { type StorageLike, createAppStore } from '../app/store';
 import { PT_BR } from '../i18n/pt-BR';
 import {
   BONUS_SCENARIO_IDS,
+  MOCK_MODES,
   createBonusRoundEndViewFixture,
   createBonusScenarioFixture,
   createBuchoFourArmsViewFixture,
@@ -43,6 +44,9 @@ function createSpyClient(): {
 
   const client: GameClient = {
     getHealth: async () => ({ ok: true }),
+    listModes: async () =>
+      MOCK_MODES.map(({ rulesSummary: _rulesSummary, ...card }) => card),
+    getModeDetail: async (modeId) => MOCK_MODES.find((m) => m.id === modeId) ?? MOCK_MODES[0]!,
     createRoom: async () => ({
       roomCode: 'MOCK42',
       playerToken: 'tok-host',

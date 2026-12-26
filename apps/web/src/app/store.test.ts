@@ -1,6 +1,6 @@
 import { ERROR_CODES, PROTOCOL_VERSION, type ServerMessage } from '@domino/protocol';
 import { describe, expect, it } from 'vitest';
-import { parseRouteParams } from './router';
+import { navigateTo, parseHashScreen, parseRouteParams } from './router';
 import {
   SESSION_STORAGE_KEY,
   type StorageLike,
@@ -50,6 +50,22 @@ describe('parseRouteParams', () => {
     expect(parsed.prefillRoomCode).toBeNull();
     expect(parsed.isMockMode).toBe(false);
     expect(parsed.showFps).toBe(false);
+  });
+
+  it('parses hash route for /modos and syncs navigateTo', () => {
+    expect(parseHashScreen('#/modos')).toBe('modes');
+    expect(parseHashScreen('#/modos?foo=1')).toBe('modes');
+    expect(parseHashScreen('#/')).toBe('home');
+    expect(parseHashScreen('')).toBe('home');
+
+    const store = createAppStore(createMemoryStorage());
+    navigateTo('modes', store);
+    expect(store.getState().screen).toBe('modes');
+    expect(window.location.hash).toBe('#/modos');
+
+    navigateTo('home', store);
+    expect(store.getState().screen).toBe('home');
+    expect(window.location.hash).toBe('#/');
   });
 });
 

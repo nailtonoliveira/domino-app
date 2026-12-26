@@ -7,6 +7,7 @@ import {
   type HealthResponse,
   type JoinRoomRequest,
   type JoinRoomResponse,
+  type ModeCard,
   type ModeDetail,
   type PieceId,
   type PlayerView,
@@ -77,6 +78,31 @@ export class MockServer implements GameClient {
   /** Returns available mock game mode definitions (pure fixture data). */
   getModes(): readonly ModeDetail[] {
     return MOCK_MODES;
+  }
+
+  async listModes(): Promise<ModeCard[]> {
+    return MOCK_MODES.map(({ rulesSummary: _rulesSummary, ...card }) => ({
+      ...card,
+      players: { ...card.players, teamModes: [...card.players.teamModes] },
+      highlights: [...card.highlights],
+      options: card.options.map((opt) => ({ ...opt })),
+    }));
+  }
+
+  async getModeDetail(modeId: string): Promise<ModeDetail> {
+    const mode = MOCK_MODE_BY_ID[modeId];
+    if (!mode) {
+      throw new GameClientError('MODE_NOT_FOUND', `Mode "${modeId}" not found`, {
+        status: 404,
+      });
+    }
+    return {
+      ...mode,
+      players: { ...mode.players, teamModes: [...mode.players.teamModes] },
+      highlights: [...mode.highlights],
+      options: mode.options.map((opt) => ({ ...opt })),
+      rulesSummary: [...mode.rulesSummary],
+    };
   }
 
   async getHealth(): Promise<HealthResponse> {

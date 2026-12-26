@@ -4,7 +4,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import { getErrorMessage } from '../i18n/pt-BR';
 import type { ConnectionState, RoomSnapshot } from '../net/types';
 
-export type AppScreen = 'home' | 'lobby' | 'game';
+export type AppScreen = 'home' | 'modes' | 'lobby' | 'game';
 
 export interface SessionInfo {
   roomCode: RoomCode;
@@ -34,6 +34,7 @@ export interface PresenceState {
 
 export interface AppStateData {
   screen: AppScreen;
+  selectedModeId: string | null;
   connection: ConnectionState;
   session: SessionInfo | null;
   room: RoomSnapshot | null;
@@ -49,6 +50,7 @@ export interface AppStateData {
 
 export interface AppActions {
   setScreen: (screen: AppScreen) => void;
+  setSelectedModeId: (modeId: string | null) => void;
   setConnection: (connection: ConnectionState) => void;
   setSession: (session: SessionInfo | null) => void;
   setRoom: (room: RoomSnapshot | null) => void;
@@ -138,6 +140,7 @@ export function screenForRoomStatus(status: RoomStatus): AppScreen {
 function createInitialData(session: SessionInfo | null): AppStateData {
   return {
     screen: 'home',
+    selectedModeId: null,
     connection: 'disconnected',
     session,
     room: null,
@@ -182,6 +185,8 @@ export function createAppStore(storage: StorageLike | null = getDefaultStorage()
     ...createInitialData(initialSession),
 
     setScreen: (screen) => set({ screen }),
+
+    setSelectedModeId: (selectedModeId) => set({ selectedModeId }),
 
     setConnection: (connection) => set({ connection }),
 

@@ -337,9 +337,45 @@ describe('RealGameClient', () => {
     expect(client.getConnectionState()).toBe('disconnected');
   });
 
-  it('performs typed HTTP calls and maps HTTP error responses to GameClientError', async () => {
-    const fetchMock: typeof fetch = async (input) => {
+  it('performs typed HTTP calls including listModes/getModeDetail/createRoom and maps errors', async () => {
+    const mockMode = {
+      id: 'modo-teste',
+      name: 'Modo Teste',
+      description: 'Descrição dinâmica',
+      version: 2,
+      players: { min: 2, max: 4, teamModes: ['individual', 'pairs'] as ('individual' | 'pairs')[] },
+      highlights: ['Regra A', 'Regra B'],
+      options: [],
+    };
+    const requests: Array<{ url: string; body?: string }> = [];
+
+    const fetchMock: typeof fetch = async (input, init) => {
       const url = String(input);
+      requests.push({ url, body: typeof init?.body === 'string' ? init.body : undefined });
+
+      if (url.endsWith('/api/modes')) {
+        return new Response(JSON.stringify({ modes: [mockMode] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/modes/modo-teste')) {
+        return new Response(
+          JSON.stringify({
+            ...mockMode,
+            rulesSummary: ['Regra 1 do servidor', 'Regra 2 do servidor'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/modes/desconhecido')) {
+        return new Response(
+          JSON.stringify({
+            error: { code: 'MODE_NOT_FOUND', message: 'Mode not found' },
+          }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        );
+      }
       if (url.endsWith('/api/rooms')) {
         return new Response(
           JSON.stringify({
@@ -360,15 +396,38 @@ describe('RealGameClient', () => {
     };
 
     const client = new RealGameClient({ fetchFn: fetchMock });
+
+    const modes = await client.listModes();
+    expect(modes).toEqual([mockMode]);
+
+    const detail = await client.getModeDetail('modo-teste');
+    expect(detail.rulesSummary).toEqual(['Regra 1 do servidor', 'Regra 2 do servidor']);
+
+    await expect(client.getModeDetail('desconhecido')).rejects.toEqual(
+      expect.objectContaining<Partial<GameClientError>>({
+        code: 'MODE_NOT_FOUND',
+        status: 404,
+      }),
+    );
+
     const created = await client.createRoom({
       nickname: 'Ana',
       modeId: 'cinco-pontos-familia',
+      options: { targetPoints: 150, bucho: true },
     });
     expect(created).toEqual({
       roomCode: 'ABC234',
       playerToken: 'tok-host',
       seat: 0,
       isHost: true,
+    });
+    const createPayload = JSON.parse(
+      requests.find((r) => r.url.endsWith('/api/rooms'))?.body ?? '{}',
+    );
+    expect(createPayload).toEqual({
+      nickname: 'Ana',
+      modeId: 'cinco-pontos-familia',
+      options: { targetPoints: 150, bucho: true },
     });
 
     await expect(client.joinRoom('ABC234', { nickname: 'Bia', password: 'wrong' })).rejects.toEqual(
@@ -390,8 +449,22 @@ describe('RealGameClient', () => {
 });
 
 describe('MockServer', () => {
-  it('supports createRoom -> connect -> lobby -> start -> play -> chat -> drop/reconnect -> end states', async () => {
+  it('supports listModes, getModeDetail, and createRoom -> connect -> lobby -> start -> play -> chat -> drop/reconnect -> end states', async () => {
     const mock = new MockServer();
+    const modes = await mock.listModes();
+    expect(modes.length).toBeGreaterThanOrEqual(2);
+    expect(modes[0]?.id).toBe('cinco-pontos-familia');
+
+    const detail = await mock.getModeDetail('cinco-pontos-mvp');
+    expect(detail.rulesSummary.length).toBeGreaterThan(0);
+
+    await expect(mock.getModeDetail('nao-existe')).rejects.toEqual(
+      expect.objectContaining<Partial<GameClientError>>({
+        code: 'MODE_NOT_FOUND',
+        status: 404,
+      }),
+    );
+
     const messages: ServerMessage[] = [];
     const connectionStates: string[] = [];
 

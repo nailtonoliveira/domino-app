@@ -2,10 +2,12 @@ import { NicknameSchema, PasswordSchema, type RoomCode } from '@domino/protocol'
 import type { JSX } from 'preact';
 import { useEffect, useId, useMemo, useRef, useState } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
-import { parseRouteParams } from '../../app/router';
-import { type AppState, appStore } from '../../app/store';
-import { PT_BR, getErrorMessage } from '../../i18n/pt-BR';
-import { type GameClient, GameClientError } from '../../net/types';
+import { navigateTo, parseRouteParams } from '../../app/router';
+import { type AppState, appStore, useAppStore } from '../../app/store';
+import { PT_BR } from '../../i18n/pt-BR';
+import type { GameClient } from '../../net/types';
+import { formatModePlayers, resolveClientError, useModesList } from '../modeHelpers';
+import { ModeDetailModal } from './ModeDetailModal';
 
 export type HomeTab = 'create' | 'join';
 
@@ -18,8 +20,9 @@ export interface HomeScreenProps {
 }
 
 /**
- * C3 — Home screen with "Criar sala" and "Entrar em sala" flows,
- * `?sala=CODE` auto-prefill/focus, and full UX states (default/loading/error/disabled).
+ * C3 + GW2 — Home screen with "Criar sala" (dynamic mode selector),
+ * "Entrar em sala" flows, navigation to `/modos`, `?sala=CODE` auto-prefill/focus,
+ * and full UX states (default/loading/empty/error/disabled).
  */
 export function HomeScreen({
   client,
@@ -32,10 +35,15 @@ export function HomeScreen({
     () => (prefillRoomCode !== undefined ? prefillRoomCode : parseRouteParams().prefillRoomCode),
     [prefillRoomCode],
   );
+  const storeModeId = useAppStore((s) => s.selectedModeId, store);
 
   const [activeTab, setActiveTab] = useState<HomeTab>(() =>
-    detectedPrefill ? 'join' : 'create',
+    detectedPrefill && !store.getState().selectedModeId ? 'join' : 'create',
   );
+  const [selectedMode, setSelectedMode] = useState<string>(
+    () => store.getState().selectedModeId ?? '',
+  );
+  const [detailModeId, setDetailModeId] = useState<string | null>(null);
   const [nickname, setNickname] = useState('');
   const [roomCode, setRoomCode] = useState(() => detectedPrefill ?? '');
   const [password, setPassword] = useState('');
@@ -46,25 +54,62 @@ export function HomeScreen({
     null,
   );
 
+  const {
+    modes,
+    status: modesStatus,
+    errorMessage: modesError,
+    reload: reloadModes,
+  } = useModesList(client);
+
   const joinNicknameRef = useRef<HTMLInputElement | null>(null);
   const createTabId = useId();
   const joinTabId = useId();
   const createPanelId = useId();
   const joinPanelId = useId();
+  const modeSelectId = useId();
   const nicknameId = useId();
   const roomCodeId = useId();
   const passwordId = useId();
   const errorId = useId();
 
   useEffect(() => {
-    if (detectedPrefill) {
+    if (detectedPrefill && !storeModeId) {
       setActiveTab('join');
       setRoomCode(detectedPrefill);
       joinNicknameRef.current?.focus();
     }
-  }, [detectedPrefill]);
+  }, [detectedPrefill, storeModeId]);
+
+  useEffect(() => {
+    if (storeModeId) {
+      setActiveTab('create');
+      setSelectedMode(storeModeId);
+    }
+  }, [storeModeId]);
+
+  useEffect(() => {
+    if (modesStatus === 'loaded' && modes.length > 0) {
+      setSelectedMode((current) => {
+        if (storeModeId && modes.some((m) => m.id === storeModeId)) {
+          return storeModeId;
+        }
+        if (current && modes.some((m) => m.id === current)) {
+          return current;
+        }
+        return modes[0]!.id;
+      });
+    } else if (modesStatus === 'empty' || modesStatus === 'error') {
+      setSelectedMode('');
+    }
+  }, [modes, modesStatus, storeModeId]);
+
+  const activeMode = useMemo(
+    () => modes.find((m) => m.id === selectedMode) ?? null,
+    [modes, selectedMode],
+  );
 
   const isFormDisabled = disabled || isLoading;
+  const isCreateSubmitDisabled = isFormDisabled || (activeTab === 'create' && !activeMode);
 
   const switchTab = (tab: HomeTab): void => {
     if (isFormDisabled) return;
@@ -73,21 +118,16 @@ export function HomeScreen({
     setInvalidField(null);
   };
 
-  const resolveError = (err: unknown): string => {
-    if (err instanceof GameClientError) {
-      return getErrorMessage(err.code, err.message);
-    }
-    if (err instanceof Error && err.name === 'ZodError') {
-      return getErrorMessage('INVALID_INPUT');
-    }
-    return PT_BR.errors.UNKNOWN;
-  };
-
   const handleCreateSubmit = async (
     e: JSX.TargetedEvent<HTMLFormElement, Event>,
   ): Promise<void> => {
     e.preventDefault();
     if (isFormDisabled) return;
+
+    if (!activeMode) {
+      setErrorMessage(PT_BR.home.modeRequired);
+      return;
+    }
 
     const parsedNick = NicknameSchema.safeParse(nickname);
     if (!parsedNick.success) {
@@ -108,9 +148,10 @@ export function HomeScreen({
     store.getState().setErrorBanner(null);
 
     try {
+      store.getState().setSelectedModeId(activeMode.id);
       const created = await client.createRoom({
         nickname: parsedNick.data,
-        modeId: 'cinco-pontos-familia',
+        modeId: activeMode.id,
         ...(password.length > 0 ? { password } : {}),
       });
       store.getState().setSession({
@@ -122,7 +163,7 @@ export function HomeScreen({
       store.getState().setScreen('lobby');
       client.connect(created.roomCode, created.playerToken);
     } catch (err) {
-      setErrorMessage(resolveError(err));
+      setErrorMessage(resolveClientError(err));
     } finally {
       setIsLoading(false);
     }
@@ -173,7 +214,7 @@ export function HomeScreen({
       store.getState().setScreen('lobby');
       client.connect(joined.roomCode, joined.playerToken);
     } catch (err) {
-      setErrorMessage(resolveError(err));
+      setErrorMessage(resolveClientError(err));
     } finally {
       setIsLoading(false);
     }
@@ -185,11 +226,21 @@ export function HomeScreen({
   return (
     <section class="ui-screen ui-screen--narrow" aria-label={PT_BR.home.screenTitle}>
       <div class="app-card">
-        <div style={{ marginBottom: 'var(--space-4)' }}>
-          <h1 class="ui-title">{PT_BR.app.title}</h1>
-          <p class="ui-subtitle" style={{ marginTop: 'var(--space-1)' }}>
-            {PT_BR.app.subtitle}
-          </p>
+        <div class="home-header">
+          <div>
+            <h1 class="ui-title">{PT_BR.app.title}</h1>
+            <p class="ui-subtitle" style={{ marginTop: 'var(--space-1)' }}>
+              {PT_BR.app.subtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="app-btn touch-target"
+            disabled={isFormDisabled}
+            onClick={() => navigateTo('modes', store)}
+          >
+            {PT_BR.home.browseModes}
+          </button>
         </div>
 
         {isMockMode ? (
@@ -251,6 +302,91 @@ export function HomeScreen({
             noValidate
             onSubmit={activeTab === 'create' ? handleCreateSubmit : handleJoinSubmit}
           >
+            {activeTab === 'create' ? (
+              <div class="ui-field">
+                <label class="ui-label" for={modeSelectId}>
+                  {PT_BR.home.modeLabel}
+                </label>
+
+                {modesStatus === 'loading' ? (
+                  <div class="ui-alert ui-alert--info modes-state-row" role="status">
+                    <span class="ui-spinner" aria-hidden="true" />
+                    <span>{PT_BR.home.modeLoading}</span>
+                  </div>
+                ) : null}
+
+                {modesStatus === 'error' ? (
+                  <div class="ui-alert ui-alert--error modes-state" role="alert">
+                    <span>{modesError ?? PT_BR.home.modeLoadError}</span>
+                    <div>
+                      <button
+                        type="button"
+                        class="app-btn touch-target"
+                        disabled={isFormDisabled}
+                        onClick={reloadModes}
+                      >
+                        {PT_BR.common.retry}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {modesStatus === 'empty' ? (
+                  <div class="ui-alert ui-alert--warn" role="status">
+                    {PT_BR.home.modeEmpty}
+                  </div>
+                ) : null}
+
+                {modesStatus === 'loaded' ? (
+                  <>
+                    <select
+                      id={modeSelectId}
+                      class="ui-input"
+                      value={activeMode?.id ?? ''}
+                      disabled={isFormDisabled}
+                      onChange={(e) => {
+                        const nextId = e.currentTarget.value;
+                        setSelectedMode(nextId);
+                        store.getState().setSelectedModeId(nextId);
+                      }}
+                    >
+                      {modes.map((mode) => (
+                        <option key={mode.id} value={mode.id}>
+                          {mode.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    {activeMode ? (
+                      <div class="mode-selector-meta">
+                        <p class="ui-subtitle">
+                          {activeMode.description} ({formatModePlayers(activeMode.players)})
+                        </p>
+                        <div class="home-mode-links">
+                          <button
+                            type="button"
+                            class="app-btn touch-target"
+                            disabled={isFormDisabled}
+                            onClick={() => setDetailModeId(activeMode.id)}
+                          >
+                            {PT_BR.home.viewModeRules}
+                          </button>
+                          <button
+                            type="button"
+                            class="app-btn touch-target"
+                            disabled={isFormDisabled}
+                            onClick={() => navigateTo('modes', store)}
+                          >
+                            {PT_BR.home.exploreModes}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+
             {activeTab === 'join' ? (
               <div class="ui-field">
                 <label class="ui-label" for={roomCodeId}>
@@ -338,7 +474,7 @@ export function HomeScreen({
             <button
               type="submit"
               class="app-btn app-btn--primary touch-target"
-              disabled={isFormDisabled}
+              disabled={isCreateSubmitDisabled}
             >
               {isLoading ? <span class="ui-spinner" aria-hidden="true" /> : null}
               <span>
@@ -354,6 +490,17 @@ export function HomeScreen({
           </form>
         </div>
       </div>
+
+      <ModeDetailModal
+        client={client}
+        modeId={detailModeId}
+        onClose={() => setDetailModeId(null)}
+        onSelectMode={(modeId) => {
+          setSelectedMode(modeId);
+          store.getState().setSelectedModeId(modeId);
+          setDetailModeId(null);
+        }}
+      />
     </section>
   );
 }

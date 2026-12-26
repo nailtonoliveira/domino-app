@@ -6,6 +6,8 @@ import type {
   HealthResponse,
   JoinRoomRequest,
   JoinRoomResponse,
+  ModeCard,
+  ModeDetail,
   PublicRoomInfo,
   RoomCode,
   RoomMessage,
@@ -85,6 +87,8 @@ export interface TimerDriver {
 /** Unified HTTP + WebSocket client contract implemented by `RealGameClient` and `MockServer`. */
 export interface GameClient {
   getHealth(): Promise<HealthResponse>;
+  listModes(): Promise<ModeCard[]>;
+  getModeDetail(modeId: string): Promise<ModeDetail>;
   createRoom(req: CreateRoomRequest): Promise<CreateRoomResponse>;
   getRoom(code: RoomCode): Promise<PublicRoomInfo>;
   joinRoom(code: RoomCode, req: JoinRoomRequest): Promise<JoinRoomResponse>;

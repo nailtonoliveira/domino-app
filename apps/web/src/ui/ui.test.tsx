@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type StorageLike, createAppStore } from '../app/store';
 import { PT_BR } from '../i18n/pt-BR';
 import { MockServer } from '../net/mock/MockServer';
-import { createLobbyRoomFixture } from '../net/mock/fixtures';
+import { MOCK_MODES, createLobbyRoomFixture } from '../net/mock/fixtures';
 import { type GameClient, GameClientError } from '../net/types';
 import { ChatPanel } from './chat/ChatPanel';
 import { HomeScreen } from './screens/HomeScreen';
@@ -36,6 +36,9 @@ function createSpyClient(overrides?: Partial<GameClient>): {
 
   const client: GameClient = {
     getHealth: async () => ({ ok: true }),
+    listModes: async () =>
+      MOCK_MODES.map(({ rulesSummary: _rulesSummary, ...card }) => card),
+    getModeDetail: async (modeId) => MOCK_MODES.find((m) => m.id === modeId) ?? MOCK_MODES[0]!,
     createRoom: async () => ({
       roomCode: 'MOCK42',
       playerToken: 'tok-host',
@@ -83,6 +86,13 @@ function mount(vnode: ComponentChildren): void {
   });
 }
 
+async function flushPromises(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 function setInputValue(input: HTMLInputElement, value: string): void {
   act(() => {
     input.value = value;
@@ -123,6 +133,7 @@ describe('C3 — HomeScreen', () => {
     const { client, connectCalls } = createSpyClient();
 
     mount(<HomeScreen client={client} store={store} />);
+    await flushPromises();
 
     const tabs = container.querySelectorAll('[role="tab"]');
     expect(tabs).toHaveLength(2);
@@ -176,6 +187,7 @@ describe('C3 — HomeScreen', () => {
     });
 
     mount(<HomeScreen client={client} store={store} />);
+    await flushPromises();
 
     const nicknameInput = container.querySelector('input[type="text"]') as HTMLInputElement;
     setInputValue(nicknameInput, 'Ana');

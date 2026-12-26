@@ -2,7 +2,7 @@ import './styles/ui.css';
 import type { JSX } from 'preact';
 import { useEffect, useMemo } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
-import { parseRouteParams } from './app/router';
+import { parseHashScreen, parseRouteParams } from './app/router';
 import { type AppState, appStore, useAppStore } from './app/store';
 import { PT_BR } from './i18n/pt-BR';
 import { createGameClient } from './net/client';
@@ -10,6 +10,7 @@ import type { GameClient } from './net/types';
 import { GameScreen } from './ui/screens/GameScreen';
 import { HomeScreen } from './ui/screens/HomeScreen';
 import { LobbyScreen } from './ui/screens/LobbyScreen';
+import { ModesScreen } from './ui/screens/ModesScreen';
 
 export interface AppProps {
   client?: GameClient;
@@ -39,9 +40,24 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
     const restoredSession = store.getState().session;
     if (restoredSession && client.getConnectionState() === 'disconnected') {
       client.connect(restoredSession.roomCode, restoredSession.playerToken);
+    } else if (!restoredSession && parseHashScreen() === 'modes') {
+      store.getState().setScreen('modes');
     }
 
+    const handleHashChange = (): void => {
+      const current = store.getState();
+      if (current.session && current.screen !== 'home' && current.screen !== 'modes') {
+        return;
+      }
+      const target = parseHashScreen();
+      if (current.screen !== target) {
+        current.setScreen(target);
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+
     return () => {
+      window.removeEventListener('hashchange', handleHashChange);
       unsubMessage();
       unsubConnection();
     };
@@ -88,6 +104,8 @@ export function App({ client: injectedClient, store = appStore }: AppProps): JSX
             isMockMode={routeParams.isMockMode}
           />
         ) : null}
+
+        {screen === 'modes' ? <ModesScreen client={client} store={store} /> : null}
 
         {screen === 'lobby' ? <LobbyScreen client={client} store={store} /> : null}
 

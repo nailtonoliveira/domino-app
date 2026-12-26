@@ -30,10 +30,24 @@ export function parseRouteParams(search?: string): RouteParams {
   };
 }
 
-/** State-based router navigation helper updating the store's active screen. */
+/** Parses the URL hash (`#/modos`) into a public navigation screen. */
+export function parseHashScreen(hash?: string): 'home' | 'modes' {
+  const rawHash = hash ?? (typeof window !== 'undefined' ? window.location.hash : '');
+  const cleaned = rawHash.replace(/^#/, '').split('?')[0]?.replace(/\/+$/, '') ?? '';
+  return cleaned === '/modos' || cleaned === 'modos' ? 'modes' : 'home';
+}
+
+/** State-based router navigation helper updating the store's active screen and hash route. */
 export function navigateTo(
   screen: AppScreen,
   store: StoreApi<AppState> = appStore,
 ): void {
   store.getState().setScreen(screen);
+  if (typeof window !== 'undefined') {
+    if (screen === 'modes' && parseHashScreen(window.location.hash) !== 'modes') {
+      window.location.hash = '#/modos';
+    } else if (screen === 'home' && parseHashScreen(window.location.hash) === 'modes') {
+      window.location.hash = '#/';
+    }
+  }
 }

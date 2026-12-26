@@ -30,6 +30,8 @@ import { GameScreen } from './screens/GameScreen';
 function createNoopClient(): GameClient {
   return {
     getHealth: vi.fn(),
+    listModes: vi.fn(),
+    getModeDetail: vi.fn(),
     createRoom: vi.fn(),
     getRoom: vi.fn(),
     joinRoom: vi.fn(),

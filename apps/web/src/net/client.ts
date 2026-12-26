@@ -5,6 +5,9 @@ import {
   HttpErrorResponseSchema,
   JoinRoomRequestSchema,
   JoinRoomResponseSchema,
+  ListModesResponseSchema,
+  ModeDetailSchema,
+  ModeIdSchema,
   PROTOCOL_VERSION,
   PublicRoomInfoSchema,
   RoomCodeSchema,
@@ -15,6 +18,8 @@ import {
   type HealthResponse,
   type JoinRoomRequest,
   type JoinRoomResponse,
+  type ModeCard,
+  type ModeDetail,
   type PublicRoomInfo,
   type RoomCode,
   type ServerMessage,
@@ -157,6 +162,20 @@ export class RealGameClient implements GameClient {
 
   async getHealth(): Promise<HealthResponse> {
     return this.requestJson('/api/health', { method: 'GET' }, HealthResponseSchema);
+  }
+
+  async listModes(): Promise<ModeCard[]> {
+    const data = await this.requestJson('/api/modes', { method: 'GET' }, ListModesResponseSchema);
+    return data.modes;
+  }
+
+  async getModeDetail(modeId: string): Promise<ModeDetail> {
+    const validId = ModeIdSchema.parse(modeId);
+    return this.requestJson(
+      `/api/modes/${encodeURIComponent(validId)}`,
+      { method: 'GET' },
+      ModeDetailSchema,
+    );
   }
 
   async createRoom(req: CreateRoomRequest): Promise<CreateRoomResponse> {
