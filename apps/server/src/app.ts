@@ -7,6 +7,7 @@ import { GameSessionService } from './domain/game-session.js';
 import { LobbyService } from './domain/lobby-service.js';
 import { RoomService } from './domain/room-service.js';
 import { registerAdminAuthRoutes } from './http/admin-auth.js';
+import { registerAdminModeRoutes } from './http/admin-modes.js';
 import { registerHealthRoutes, type HealthMetricsProvider } from './http/health.js';
 import { registerModeRoutes } from './http/modes.js';
 import { registerRoomRoutes } from './http/rooms.js';
@@ -218,6 +219,7 @@ export async function buildServer(
       ? { loginFailDelayMs: options.adminLoginFailDelayMs }
       : {}),
   });
+  registerAdminModeRoutes(app, { modeRepository, clock });
   registerWsGateway(app, {
     repo,
     connections,

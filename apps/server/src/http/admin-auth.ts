@@ -62,7 +62,8 @@ function isAdminApiPath(rawUrl: string): boolean {
   return pathname === '/api/admin' || pathname.startsWith('/api/admin/');
 }
 
-function sendAdminError(
+/** Sends a standardized `/api/admin/*` JSON error response with `Cache-Control: no-store`. */
+export function sendAdminError(
   reply: FastifyReply,
   statusCode: number,
   code: AdminErrorCode,
