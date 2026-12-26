@@ -70,6 +70,82 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_chat_messages_room_code ON chat_messages(room_code);
     `,
   },
+  {
+    version: 2,
+    sql: `
+      CREATE TABLE IF NOT EXISTS game_modes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        highlights_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL CHECK (status IN ('active', 'archived')),
+        published_version INTEGER,
+        is_seed INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_game_modes_status ON game_modes(status);
+
+      CREATE TABLE IF NOT EXISTS game_mode_versions (
+        mode_id TEXT NOT NULL REFERENCES game_modes(id),
+        version INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'published')),
+        ruleset_json TEXT NOT NULL,
+        options_schema_json TEXT NOT NULL,
+        rules_summary_json TEXT NOT NULL,
+        ruleset_hash TEXT NOT NULL,
+        changelog TEXT,
+        last_sim_hash TEXT,
+        last_sim_ok INTEGER,
+        last_sim_at INTEGER,
+        last_sim_report_json TEXT,
+        created_at INTEGER NOT NULL,
+        published_at INTEGER,
+        PRIMARY KEY (mode_id, version)
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_game_mode_versions_single_draft
+        ON game_mode_versions(mode_id)
+        WHERE status = 'draft';
+
+      CREATE INDEX IF NOT EXISTS idx_game_mode_versions_status
+        ON game_mode_versions(mode_id, status);
+
+      CREATE TRIGGER IF NOT EXISTS trg_game_mode_versions_immutable_update
+      BEFORE UPDATE ON game_mode_versions
+      FOR EACH ROW
+      WHEN OLD.status = 'published'
+      BEGIN
+        SELECT RAISE(ABORT, 'IMMUTABLE_VERSION');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_game_mode_versions_immutable_delete
+      BEFORE DELETE ON game_mode_versions
+      FOR EACH ROW
+      WHEN OLD.status = 'published'
+      BEGIN
+        SELECT RAISE(ABORT, 'IMMUTABLE_VERSION');
+      END;
+
+      CREATE TABLE IF NOT EXISTS admin_audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        action TEXT NOT NULL,
+        target_mode_id TEXT,
+        target_version INTEGER,
+        details_json TEXT,
+        actor_ip TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_log_created_at
+        ON admin_audit_log(created_at DESC, id DESC);
+
+      ALTER TABLE rooms ADD COLUMN mode_id TEXT;
+      ALTER TABLE rooms ADD COLUMN mode_version INTEGER;
+      ALTER TABLE rooms ADD COLUMN options_json TEXT;
+    `,
+  },
 ];
 
 function normalizeNicknameKey(nickname: string): string {
@@ -239,6 +315,11 @@ export class SqliteRepository implements Repository {
   getSchemaVersion(): number {
     const row = this.db.prepare(`SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations`).get();
     return row ? Number(row.version) : 0;
+  }
+
+  /** Returns the underlying SQLite database handle for sibling repositories sharing migrations. */
+  getDatabase(): DatabaseSync {
+    return this.db;
   }
 
   /** Closes the underlying SQLite database handle if open. */

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { RoomCode } from '@domino/protocol';
 import { DEFAULT_GAME_CONFIG, type GameState } from '@domino/rules';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -64,14 +65,14 @@ describe('SqliteRepository disk persistence & migrations', () => {
     return path.join(dir, 'nested', 'domino.sqlite');
   }
 
-  it('creates parent directories, applies v1 migration, and persists data across close + reopen', async () => {
+  it('creates parent directories, applies v2 migrations, and persists data across close + reopen', async () => {
     const dbPath = makeTempDbPath();
     const code = 'DISK22' as RoomCode;
 
     const repo1 = new SqliteRepository(dbPath);
     try {
       expect(fs.existsSync(dbPath)).toBe(true);
-      expect(repo1.getSchemaVersion()).toBe(1);
+      expect(repo1.getSchemaVersion()).toBe(2);
 
       await repo1.createRoom({
         code,
@@ -133,7 +134,7 @@ describe('SqliteRepository disk persistence & migrations', () => {
     // Reopen from disk and verify full state survived
     const repo2 = new SqliteRepository(dbPath);
     try {
-      expect(repo2.getSchemaVersion()).toBe(1);
+      expect(repo2.getSchemaVersion()).toBe(2);
 
       const room = await repo2.getRoom(code);
       expect(room).not.toBeNull();
@@ -156,6 +157,76 @@ describe('SqliteRepository disk persistence & migrations', () => {
       expect(messages[0]?.text).toBe('persist me');
     } finally {
       repo2.close();
+    }
+  });
+
+  it('upgrades a v1 database to v2 preserving existing rooms with nullable mode columns', async () => {
+    const dbPath = makeTempDbPath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+
+    const legacyDb = new DatabaseSync(dbPath);
+    try {
+      legacyDb.exec(`
+        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+        INSERT INTO schema_migrations (version, applied_at) VALUES (1, 500);
+        CREATE TABLE rooms (
+          code TEXT PRIMARY KEY,
+          status TEXT NOT NULL,
+          host_seat INTEGER NOT NULL,
+          password_hash TEXT,
+          config_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          last_activity_at INTEGER NOT NULL
+        );
+        CREATE TABLE players (
+          token_hash TEXT PRIMARY KEY,
+          room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+          seat INTEGER NOT NULL,
+          nickname TEXT NOT NULL,
+          connected INTEGER NOT NULL,
+          joined_at INTEGER NOT NULL,
+          last_seen_at INTEGER NOT NULL
+        );
+        CREATE TABLE game_snapshots (
+          room_code TEXT PRIMARY KEY REFERENCES rooms(code) ON DELETE CASCADE,
+          state_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE chat_messages (
+          id TEXT PRIMARY KEY,
+          room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+          seat INTEGER NOT NULL,
+          nickname TEXT NOT NULL,
+          text TEXT NOT NULL,
+          ts INTEGER NOT NULL
+        );
+      `);
+      legacyDb
+        .prepare(
+          `INSERT INTO rooms (code, status, host_seat, password_hash, config_json, created_at, updated_at, last_activity_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run('LEGC22', 'lobby', 0, null, JSON.stringify(DEFAULT_GAME_CONFIG), 500, 500, 500);
+    } finally {
+      legacyDb.close();
+    }
+
+    const upgraded = new SqliteRepository(dbPath);
+    try {
+      expect(upgraded.getSchemaVersion()).toBe(2);
+      const room = await upgraded.getRoom('LEGC22' as RoomCode);
+      expect(room).not.toBeNull();
+      expect(room?.code).toBe('LEGC22');
+      expect(room?.config).toEqual(DEFAULT_GAME_CONFIG);
+
+      const rawRoom = upgraded
+        .getDatabase()
+        .prepare(`SELECT mode_id, mode_version, options_json FROM rooms WHERE code = ?`)
+        .get('LEGC22');
+      expect(rawRoom).toEqual({ mode_id: null, mode_version: null, options_json: null });
+    } finally {
+      upgraded.close();
     }
   });
 });
