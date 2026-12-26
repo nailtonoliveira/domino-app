@@ -1,81 +1,50 @@
 import type {
-  BoardEnds,
-  BoardState,
-  GameEvent,
+  Arm,
+  BoardOpenEnd,
+  BoardView,
+  BonusEvent,
+  BonusKind,
   GamePhase,
   PieceId,
-  PlacedPiece,
-  PlacementSide,
-  PlayablePiece,
-  PlayerView,
-  PlayerViewAids,
+  Placed,
   RoundResult,
   Score,
-  ScoringMove,
   Seat,
-  Side,
-  SuggestedMove,
 } from '@domino/rules';
 import { z } from 'zod';
 import { WS_ERROR_CODES, WsErrorCodeSchema } from './errors.js';
 import {
-  GameConfigSchema,
+  AidsConfigSchema,
   MAX_PLAYERS,
+  ModeIdSchema,
   NicknameSchema,
-  PartialGameConfigSchema,
+  PartialAidsConfigSchema,
   RoomCodeSchema,
+  RoomOptionPublicSchema,
+  RoomOptionValuesSchema,
   RoomStatusSchema,
   SeatSchema,
+  TeamModeSchema,
 } from './http.js';
+import { ALL_PIECES } from './pieces.js';
 
 /** Maximum character length for live chat messages after trimming. */
 export const CHAT_MAX_LENGTH = 280 as const;
 
 /** All 28 canonical domino piece identifiers (`0-0` through `6-6`, `a <= b`). */
-export const CANONICAL_PIECE_IDS = [
-  '0-0',
-  '0-1',
-  '0-2',
-  '0-3',
-  '0-4',
-  '0-5',
-  '0-6',
-  '1-1',
-  '1-2',
-  '1-3',
-  '1-4',
-  '1-5',
-  '1-6',
-  '2-2',
-  '2-3',
-  '2-4',
-  '2-5',
-  '2-6',
-  '3-3',
-  '3-4',
-  '3-5',
-  '3-6',
-  '4-4',
-  '4-5',
-  '4-6',
-  '5-5',
-  '5-6',
-  '6-6',
-] as const satisfies readonly PieceId[];
+export const CANONICAL_PIECE_IDS = ALL_PIECES;
 
+const PROTOCOL_V = z.literal(2);
 const SeatKeySchema = z.enum(['0', '1', '2', '3']);
 const PipNumberSchema = z.number().int().min(0).max(6);
 
 /** Schema for canonical `PieceId` (`0-0`..`6-6`, `a <= b`). */
 export const PieceIdSchema: z.ZodType<PieceId> = z
-  .enum(CANONICAL_PIECE_IDS)
+  .enum(CANONICAL_PIECE_IDS as unknown as [PieceId, ...PieceId[]])
   .transform((pieceId): PieceId => pieceId);
 
-/** Schema for board placement side (`'left' | 'right'`). */
-export const SideSchema: z.ZodType<Side> = z.enum(['left', 'right']);
-
-/** Schema for chain placement side (`'start' | 'left' | 'right'`). */
-export const PlacementSideSchema: z.ZodType<PlacementSide> = z.enum(['start', 'left', 'right']);
+/** Schema for v2 board placement arm (`'left' | 'right' | 'up' | 'down'`). */
+export const ArmSchema: z.ZodType<Arm> = z.enum(['left', 'right', 'up', 'down']);
 
 /** Schema for match lifecycle phase. */
 export const GamePhaseSchema: z.ZodType<GamePhase> = z.enum([
@@ -84,23 +53,39 @@ export const GamePhaseSchema: z.ZodType<GamePhase> = z.enum([
   'game-over',
 ]);
 
-/** Schema for open board ends `[left, right]`. */
-export const BoardEndsSchema: z.ZodType<BoardEnds> = z.tuple([PipNumberSchema, PipNumberSchema]);
-
-/** Schema for a piece placed on the board chain. */
-export const PlacedPieceSchema: z.ZodType<PlacedPiece> = z
+/** Schema for a piece placed on an arm of a v2 board. */
+export const PlacedSchema: z.ZodType<Placed> = z
   .object({
     pieceId: PieceIdSchema,
     flipped: z.boolean(),
-    side: PlacementSideSchema,
   })
   .strict();
 
-/** Schema for straight-line board state. */
-export const BoardStateSchema: z.ZodType<BoardState> = z
+/** Schema for an open end descriptor on a v2 board. */
+export const BoardOpenEndSchema: z.ZodType<BoardOpenEnd> = z
   .object({
-    chain: z.array(PlacedPieceSchema),
-    ends: BoardEndsSchema.nullable(),
+    arm: ArmSchema,
+    value: PipNumberSchema,
+    double: z.boolean(),
+  })
+  .strict();
+
+/** Schema for the multi-arm v2 `BoardView`. */
+export const BoardViewSchema: z.ZodType<BoardView> = z
+  .object({
+    center: PlacedSchema.nullable(),
+    spinner: z.boolean(),
+    arms: z
+      .object({
+        left: z.array(PlacedSchema),
+        right: z.array(PlacedSchema),
+        up: z.array(PlacedSchema),
+        down: z.array(PlacedSchema),
+      })
+      .strict(),
+    openEnds: z.array(BoardOpenEndSchema),
+    endsSum: z.number().int().min(0).nullable(),
+    lockedArms: z.array(ArmSchema),
   })
   .strict();
 
@@ -111,6 +96,10 @@ const SeatCountsSchema = z
 const SeatHandsSchema = z
   .record(SeatKeySchema, z.array(PieceIdSchema))
   .transform((hands) => hands as Record<Seat, PieceId[]>);
+
+const BonusTotalsSchema = z
+  .record(z.string().regex(/^\d+$/), z.number().int().min(0))
+  .transform((totals) => totals as Record<number, number>);
 
 /** Schema for a score entry (individual player or pair). */
 export const ScoreSchema: z.ZodType<Score> = z
@@ -129,39 +118,41 @@ export const RoundResultSchema: z.ZodType<RoundResult, z.ZodTypeDef, unknown> = 
     winnerSeats: z.array(SeatSchema),
     pointsAwarded: z.number().int().min(0),
     handTotals: SeatCountsSchema,
+    bonusTotals: BonusTotalsSchema.optional(),
+    hadBucho: z.boolean().optional(),
   })
   .strict();
 
-/** Schema for a playable piece summary in `PlayerView.aids`. */
-export const PlayablePieceSchema: z.ZodType<PlayablePiece> = z
+/** Schema for a playable piece summary in `PlayerView.aids` (v2). */
+export const PlayablePieceSchema = z
   .object({
     pieceId: PieceIdSchema,
-    sides: z.array(SideSchema),
+    arms: z.array(ArmSchema),
   })
   .strict();
 
-/** Schema for a scoring move hint in `PlayerView.aids`. */
-export const ScoringMoveSchema: z.ZodType<ScoringMove> = z
+/** Schema for a scoring move hint in `PlayerView.aids` (v2). */
+export const ScoringMoveSchema = z
   .object({
     pieceId: PieceIdSchema,
-    side: SideSchema,
+    arm: ArmSchema,
     points: z.number().int().positive(),
   })
   .strict();
 
-/** Schema for a suggested move in `PlayerView.aids`. */
-export const SuggestedMoveSchema: z.ZodType<SuggestedMove> = z
+/** Schema for a suggested move in `PlayerView.aids` (v2). */
+export const SuggestedMoveSchema = z
   .object({
     pieceId: PieceIdSchema,
-    side: SideSchema,
+    arm: ArmSchema,
   })
   .strict();
 
-/** Schema for optional aids included in `PlayerView`. */
-export const PlayerViewAidsSchema: z.ZodType<PlayerViewAids, z.ZodTypeDef, unknown> = z
+/** Schema for optional aids included in `PlayerView` (v2). */
+export const PlayerViewAidsSchema = z
   .object({
     playable: z.array(PlayablePieceSchema).optional(),
-    ends: BoardEndsSchema.nullable().optional(),
+    endsSum: z.number().int().min(0).nullable().optional(),
     boneyardCount: z.number().int().min(0).max(28).optional(),
     handCounts: SeatCountsSchema.optional(),
     scoringMoves: z.array(ScoringMoveSchema).optional(),
@@ -177,7 +168,7 @@ const PlayerViewShape = {
   mySeat: SeatSchema,
   turnSeat: SeatSchema.nullable(),
   myHand: z.array(PieceIdSchema),
-  board: BoardStateSchema,
+  board: BoardViewSchema,
   handCounts: SeatCountsSchema,
   boneyardCount: z.number().int().min(0).max(28),
   scores: z.array(ScoreSchema),
@@ -189,11 +180,39 @@ const PlayerViewShape = {
   canPass: z.boolean(),
 };
 
-/** Schema for filtered per-player game view (`PlayerView`). */
-export const PlayerViewSchema: z.ZodType<PlayerView, z.ZodTypeDef, unknown> = z.object(PlayerViewShape).strict();
+/** Schema for filtered per-player game view (`PlayerView`, v2). */
+export const PlayerViewSchema = z.object(PlayerViewShape).strict();
 
-/** Schema for domain events emitted in `event` WS messages. */
-export const GameEventSchema: z.ZodType<GameEvent, z.ZodTypeDef, unknown> = z.discriminatedUnion('type', [
+/** Schema for bonus event kind. */
+export const BonusKindSchema: z.ZodType<BonusKind> = z.enum([
+  'win-with-double',
+  'pass',
+  'all-others-pass',
+]);
+
+/** Schema for a bonus domain event emitted in `event` WS messages. */
+export const BonusEventSchema = z
+  .object({
+    type: z.literal('bonus'),
+    seat: SeatSchema,
+    team: z.number().int().nullable(),
+    kind: BonusKindSchema,
+    points: z.number().int().min(0),
+    note: z.string().optional(),
+  })
+  .strict();
+
+// Compile-time check ensuring BonusEventSchema aligns with BonusEvent from @domino/rules.
+type AssertExactBonusEvent = z.infer<typeof BonusEventSchema> extends BonusEvent
+  ? BonusEvent extends z.infer<typeof BonusEventSchema>
+    ? true
+    : never
+  : never;
+const _bonusEventCheck: AssertExactBonusEvent = true;
+void _bonusEventCheck;
+
+/** Schema for domain events emitted in `event` WS messages (v2). */
+export const GameEventSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('round-started'),
@@ -206,7 +225,7 @@ export const GameEventSchema: z.ZodType<GameEvent, z.ZodTypeDef, unknown> = z.di
       type: z.literal('played'),
       seat: SeatSchema,
       pieceId: PieceIdSchema,
-      side: SideSchema,
+      arm: ArmSchema,
     })
     .strict(),
   z
@@ -227,9 +246,10 @@ export const GameEventSchema: z.ZodType<GameEvent, z.ZodTypeDef, unknown> = z.di
       seat: SeatSchema,
       team: z.number().int().nullable(),
       points: z.number().int().min(0),
-      ends: BoardEndsSchema,
+      ends: z.array(PipNumberSchema).min(1).max(4),
     })
     .strict(),
+  BonusEventSchema,
   z
     .object({
       type: z.literal('round-ended'),
@@ -259,14 +279,36 @@ export const RoomPlayerSchema = z
   })
   .strict();
 
+/** Schema for partial room config updates sent in `setConfig` (v2). */
+export const SetRoomConfigPayloadSchema = z
+  .object({
+    modeId: ModeIdSchema.optional(),
+    options: RoomOptionValuesSchema.optional(),
+    teamMode: TeamModeSchema.optional(),
+    aids: PartialAidsConfigSchema.optional(),
+  })
+  .strict();
+
+/** Schema for the effective room configuration inside the `room` snapshot (v2). */
+export const RoomConfigSnapshotSchema = z
+  .object({
+    modeId: ModeIdSchema,
+    modeName: z.string().min(1),
+    modeVersion: z.number().int().min(1),
+    options: RoomOptionValuesSchema,
+    teamMode: TeamModeSchema,
+    aids: AidsConfigSchema,
+  })
+  .strict();
+
 // ---------------------------------------------------------------------------
-// Client -> Server messages (§3.1)
+// Client -> Server messages (v: 2)
 // ---------------------------------------------------------------------------
 
 /** Client -> Server `hello` message (must be the first message after WS connect). */
 export const HelloMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('hello'),
     token: z.string().min(1),
   })
@@ -275,16 +317,16 @@ export const HelloMessageSchema = z
 /** Client -> Server `setConfig` message (host only, lobby only). */
 export const SetConfigMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('setConfig'),
-    config: PartialGameConfigSchema,
+    config: SetRoomConfigPayloadSchema,
   })
   .strict();
 
 /** Client -> Server `swapSeats` message (host only, lobby only). */
 export const SwapSeatsMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('swapSeats'),
     seatA: SeatSchema,
     seatB: SeatSchema,
@@ -294,25 +336,25 @@ export const SwapSeatsMessageSchema = z
 /** Client -> Server `start` message (host only, lobby only). */
 export const StartMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('start'),
   })
   .strict();
 
-/** Client -> Server `play` message. */
+/** Client -> Server `play` message (v2 uses `arm`). */
 export const PlayMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('play'),
     pieceId: PieceIdSchema,
-    side: SideSchema,
+    arm: ArmSchema,
   })
   .strict();
 
 /** Client -> Server `draw` message. */
 export const DrawMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('draw'),
   })
   .strict();
@@ -320,7 +362,7 @@ export const DrawMessageSchema = z
 /** Client -> Server `pass` message. */
 export const PassMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('pass'),
   })
   .strict();
@@ -328,7 +370,7 @@ export const PassMessageSchema = z
 /** Client -> Server `nextRound` message. */
 export const NextRoundMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('nextRound'),
   })
   .strict();
@@ -336,7 +378,7 @@ export const NextRoundMessageSchema = z
 /** Client -> Server `rematch` message (host only, after `game-ended`). */
 export const RematchMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('rematch'),
   })
   .strict();
@@ -344,7 +386,7 @@ export const RematchMessageSchema = z
 /** Client -> Server `chat` message. */
 export const ChatClientMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('chat'),
     text: ChatTextSchema,
   })
@@ -353,7 +395,7 @@ export const ChatClientMessageSchema = z
 /** Client -> Server `leave` message (intentional exit). */
 export const LeaveMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('leave'),
   })
   .strict();
@@ -361,13 +403,13 @@ export const LeaveMessageSchema = z
 /** Client -> Server `ping` heartbeat message. */
 export const PingMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('ping'),
     ts: z.number().finite().nonnegative(),
   })
   .strict();
 
-/** Discriminated union schema for all Client -> Server WebSocket messages. */
+/** Discriminated union schema for all Client -> Server WebSocket messages (v2). */
 export const ClientMessageSchema = z.discriminatedUnion('t', [
   HelloMessageSchema,
   SetConfigMessageSchema,
@@ -400,13 +442,13 @@ export const ClientMessageTypeSchema = z.enum([
 ]);
 
 // ---------------------------------------------------------------------------
-// Server -> Client messages (§3.2)
+// Server -> Client messages (v: 2)
 // ---------------------------------------------------------------------------
 
 /** Server -> Client `welcome` message sent after valid `hello`. */
 export const WelcomeMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('welcome'),
     you: z
       .object({
@@ -419,33 +461,35 @@ export const WelcomeMessageSchema = z
   })
   .strict();
 
-/** Server -> Client `room` snapshot message. */
+/** Server -> Client `room` snapshot message (v2). */
 export const RoomMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('room'),
     code: RoomCodeSchema,
     status: RoomStatusSchema,
     hostSeat: SeatSchema,
-    config: GameConfigSchema,
+    config: RoomConfigSnapshotSchema,
+    optionsSchema: z.array(RoomOptionPublicSchema),
+    rulesSummary: z.array(z.string()),
     players: z.array(RoomPlayerSchema),
     maxPlayers: z.literal(MAX_PLAYERS),
   })
   .strict();
 
-/** Server -> Client `game` message carrying the recipient's `PlayerView`. */
+/** Server -> Client `game` message carrying the recipient's `PlayerView` (v2). */
 export const GameMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('game'),
     ...PlayerViewShape,
   })
   .strict();
 
-/** Server -> Client `event` message carrying domain events for animations. */
+/** Server -> Client `event` message carrying domain events for animations (v2). */
 export const EventMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('event'),
     seq: z.number().int().min(0),
     events: z.array(GameEventSchema),
@@ -455,7 +499,7 @@ export const EventMessageSchema = z
 /** Server -> Client `chat` live broadcast message. */
 export const ChatServerMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('chat'),
     id: z.string().min(1),
     seat: SeatSchema,
@@ -468,7 +512,7 @@ export const ChatServerMessageSchema = z
 /** Server -> Client `presence` update message. */
 export const PresenceMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('presence'),
     seat: SeatSchema,
     connected: z.boolean(),
@@ -479,7 +523,7 @@ export const PresenceMessageSchema = z
 /** Server -> Client `error` message. */
 export const WsErrorMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('error'),
     code: WsErrorCodeSchema,
     message: z.string().min(1),
@@ -490,13 +534,13 @@ export const WsErrorMessageSchema = z
 /** Server -> Client `pong` heartbeat response message. */
 export const PongMessageSchema = z
   .object({
-    v: z.literal(1),
+    v: PROTOCOL_V,
     t: z.literal('pong'),
     ts: z.number().finite().nonnegative(),
   })
   .strict();
 
-/** Discriminated union schema for all Server -> Client WebSocket messages. */
+/** Discriminated union schema for all Server -> Client WebSocket messages (v2). */
 export const ServerMessageSchema = z.discriminatedUnion('t', [
   WelcomeMessageSchema,
   RoomMessageSchema,
@@ -520,7 +564,15 @@ export const ServerMessageTypeSchema = z.enum([
   'pong',
 ]);
 
+export type PlayablePiece = z.infer<typeof PlayablePieceSchema>;
+export type ScoringMove = z.infer<typeof ScoringMoveSchema>;
+export type SuggestedMove = z.infer<typeof SuggestedMoveSchema>;
+export type PlayerViewAids = z.infer<typeof PlayerViewAidsSchema>;
+export type PlayerView = z.infer<typeof PlayerViewSchema>;
+export type GameEvent = z.infer<typeof GameEventSchema>;
 export type RoomPlayer = z.infer<typeof RoomPlayerSchema>;
+export type SetRoomConfigPayload = z.infer<typeof SetRoomConfigPayloadSchema>;
+export type RoomConfigSnapshot = z.infer<typeof RoomConfigSnapshotSchema>;
 
 export type HelloMessage = z.infer<typeof HelloMessageSchema>;
 export type SetConfigMessage = z.infer<typeof SetConfigMessageSchema>;
