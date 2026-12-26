@@ -6,7 +6,6 @@
     "jsx": "react-jsx",
     "jsxImportSource": "preact",
     "paths": {
-      "@domino/rules": ["../../packages/rules/src/index.ts"],
       "@domino/protocol": ["../../packages/protocol/src/index.ts"]
     }
   },

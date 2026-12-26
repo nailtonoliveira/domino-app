@@ -1,26 +1,21 @@
 import {
   PROTOCOL_VERSION,
+  type AidsConfig,
   type ClientMessage,
   type CreateRoomRequest,
   type CreateRoomResponse,
   type HealthResponse,
   type JoinRoomRequest,
   type JoinRoomResponse,
+  type ModeDetail,
+  type PieceId,
+  type PlayerView,
   type PublicRoomInfo,
   type RoomCode,
+  type Seat,
   type ServerMessage,
   type WsErrorCode,
 } from '@domino/protocol';
-import {
-  type AidsConfig,
-  type PieceId,
-  type PlayerView,
-  type Seat,
-  legalPlays,
-  placePiece,
-  scoreAfterPlay,
-  validateConfig,
-} from '@domino/rules';
 import {
   type ConnectionState,
   type GameClient,
@@ -29,14 +24,22 @@ import {
 } from '../types';
 import {
   MOCK_HOST_TOKEN,
+  MOCK_MODE_BY_ID,
+  MOCK_MODES,
   MOCK_PLAYERS,
   MOCK_ROOM_CODE,
+  applyMockSetConfig,
+  applyMockBoardPlay,
   computeViewAids,
+  createBonusEventsFixture,
+  createBonusRoundEndViewFixture,
+  createBuchoFourArmsViewFixture,
   createGameEndViewFixture,
   createLobbyRoomFixture,
   createMidGameViewFixture,
   createMockConfig,
   createRoundEndViewFixture,
+  findLegalArmsForPiece,
 } from './fixtures';
 
 export interface MockServerOptions {
@@ -44,9 +47,11 @@ export interface MockServerOptions {
   autoConnectDelayMs?: number;
 }
 
+export type MockScenarioName = 'bucho-4-arms' | 'bonus' | 'blocked' | 'abandoned';
+
 /**
  * In-memory deterministic `GameClient` implementation for offline UI/3D work (`?mock=1`)
- * and integration testing without a running server.
+ * and integration testing without a running server or rules engine.
  */
 export class MockServer implements GameClient {
   private connectionState: ConnectionState = 'disconnected';
@@ -67,8 +72,13 @@ export class MockServer implements GameClient {
     this.room = createLobbyRoomFixture();
   }
 
+  /** Returns available mock game mode definitions (pure fixture data). */
+  getModes(): readonly ModeDetail[] {
+    return MOCK_MODES;
+  }
+
   async getHealth(): Promise<HealthResponse> {
-    return { ok: true, version: 'mock-1' };
+    return { ok: true, version: 'mock-2' };
   }
 
   async createRoom(req: CreateRoomRequest): Promise<CreateRoomResponse> {
@@ -76,20 +86,46 @@ export class MockServer implements GameClient {
     if (!nickname) {
       throw new GameClientError('INVALID_INPUT', 'Nickname is required', { status: 400 });
     }
+    if (!MOCK_MODE_BY_ID[req.modeId]) {
+      throw new GameClientError('MODE_NOT_FOUND', `Mode "${req.modeId}" not found`, {
+        status: 404,
+      });
+    }
+
     this.password = req.password;
     this.mySeat = 0;
     this.token = MOCK_HOST_TOKEN;
     this.gameView = null;
     this.seq = 0;
 
+    const config = createMockConfig({
+      modeId: req.modeId,
+      options: req.options,
+      teamMode: req.teamMode,
+      aids: req.aids,
+    });
+
     this.room = createLobbyRoomFixture({
       code: MOCK_ROOM_CODE,
       status: 'lobby',
       hostSeat: 0,
-      config: createMockConfig(req.config),
+      config: {
+        modeId: config.modeId,
+        options: config.options,
+        teamMode: config.teamMode,
+        aids: config.aids,
+      },
       players: [
-        { seat: 0, nickname, connected: true, team: null },
-        ...MOCK_PLAYERS.slice(1).map((p) => ({ ...p })),
+        {
+          seat: 0,
+          nickname,
+          connected: true,
+          team: config.teamMode === 'pairs' ? 0 : null,
+        },
+        ...MOCK_PLAYERS.slice(1).map((p) => ({
+          ...p,
+          team: config.teamMode === 'pairs' ? p.seat % 2 : null,
+        })),
       ],
     });
 
@@ -113,6 +149,7 @@ export class MockServer implements GameClient {
       players: this.room.players.length,
       maxPlayers: 4,
       status: this.room.status,
+      modeName: this.room.config.modeName,
     };
   }
 
@@ -143,7 +180,12 @@ export class MockServer implements GameClient {
       ...this.room,
       players: [
         ...this.room.players,
-        { seat: freeSeat, nickname, connected: true, team: null },
+        {
+          seat: freeSeat,
+          nickname,
+          connected: true,
+          team: this.room.config.teamMode === 'pairs' ? freeSeat % 2 : null,
+        },
       ],
     };
 
@@ -215,23 +257,12 @@ export class MockServer implements GameClient {
           this.simulateError('WRONG_PHASE', 'Config can only change in lobby', 'setConfig');
           return;
         }
-        const nextConfig = createMockConfig({
-          ...this.room.config,
-          ...msg.config,
-          aids: {
-            ...this.room.config.aids,
-            ...msg.config.aids,
-          },
-        });
-        const players = this.room.players.map((p) => ({
-          ...p,
-          team: nextConfig.teamMode === 'pairs' ? p.seat % 2 : null,
-        }));
-        this.room = {
-          ...this.room,
-          config: nextConfig,
-          players,
-        };
+        const updated = applyMockSetConfig(this.room, msg.config);
+        if (updated.error) {
+          this.simulateError(updated.error.code, updated.error.message, 'setConfig');
+          return;
+        }
+        this.room = updated.snapshot;
         this.emitRoom();
         break;
       }
@@ -281,12 +312,19 @@ export class MockServer implements GameClient {
           this.simulateError('WRONG_PHASE', 'Game already started', 'start');
           return;
         }
-        const configErrors = validateConfig(this.room.config, this.room.players.length);
-        const firstError = configErrors[0];
-        if (firstError) {
-          this.simulateError(firstError.code, firstError.message, 'start');
+        if (this.room.players.length < 2 || this.room.players.length > 4) {
+          this.simulateError('PLAYERS_OUT_OF_RANGE', 'Match requires 2 to 4 players', 'start');
           return;
         }
+        if (this.room.config.teamMode === 'pairs' && this.room.players.length !== 4) {
+          this.simulateError('PAIRS_REQUIRES_4_PLAYERS', 'Pairs mode requires 4 players', 'start');
+          return;
+        }
+
+        const targetPoints =
+          typeof this.room.config.options.targetPoints === 'number'
+            ? this.room.config.options.targetPoints
+            : 100;
 
         this.seq = 1;
         this.room = { ...this.room, status: 'playing' };
@@ -295,6 +333,7 @@ export class MockServer implements GameClient {
           mySeat: this.mySeat,
           turnSeat: this.mySeat,
           aids: this.room.config.aids,
+          targetPoints,
         });
         this.emitRoom();
         this.emitMessage({
@@ -319,13 +358,13 @@ export class MockServer implements GameClient {
           this.simulateError('PIECE_NOT_IN_HAND', 'Piece not in hand', 'play');
           return;
         }
-        const placedResult = placePiece(this.gameView.board, msg.pieceId, msg.side);
+        const placedResult = applyMockBoardPlay(this.gameView.board, msg.pieceId, msg.arm);
         if (!placedResult.ok) {
-          this.simulateError(placedResult.error.code, placedResult.error.message, 'play');
+          this.simulateError(placedResult.code, placedResult.message, 'play');
           return;
         }
 
-        const points = scoreAfterPlay(placedResult.board);
+        const points = placedResult.points;
         const nextHand = this.gameView.myHand.filter((id) => id !== msg.pieceId);
         const nextHandCounts = {
           ...this.gameView.handCounts,
@@ -337,7 +376,7 @@ export class MockServer implements GameClient {
 
         this.seq += 1;
         const events: Extract<ServerMessage, { t: 'event' }>['events'] = [
-          { type: 'played', seat: this.mySeat, pieceId: msg.pieceId, side: msg.side },
+          { type: 'played', seat: this.mySeat, pieceId: msg.pieceId, arm: msg.arm },
         ];
         if (points > 0) {
           events.push({
@@ -345,11 +384,11 @@ export class MockServer implements GameClient {
             seat: this.mySeat,
             team: this.room.config.teamMode === 'pairs' ? this.mySeat % 2 : null,
             points,
-            ends: placedResult.board.ends ?? [0, 0],
+            ends: placedResult.board.openEnds.map((e) => e.value),
           });
         }
 
-        const nextSeat = (((this.mySeat + 1) % this.room.players.length) as Seat);
+        const nextSeat = ((this.mySeat + 1) % this.room.players.length) as Seat;
         this.gameView = {
           ...this.gameView,
           seq: this.seq,
@@ -403,7 +442,9 @@ export class MockServer implements GameClient {
           ...this.gameView.handCounts,
           [this.mySeat]: nextHand.length,
         };
-        const plays = legalPlays(nextHand, this.gameView.board);
+        const hasLegalPlay = nextHand.some(
+          (pieceId) => findLegalArmsForPiece(pieceId, this.gameView!.board).length > 0,
+        );
         this.seq += 1;
         this.gameView = {
           ...this.gameView,
@@ -411,8 +452,8 @@ export class MockServer implements GameClient {
           myHand: nextHand,
           handCounts: nextHandCounts,
           boneyardCount: nextBoneyardCount,
-          canDraw: plays.length === 0 && nextBoneyardCount > 0,
-          canPass: plays.length === 0 && nextBoneyardCount === 0,
+          canDraw: !hasLegalPlay && nextBoneyardCount > 0,
+          canPass: !hasLegalPlay && nextBoneyardCount === 0,
           aids: computeViewAids(
             nextHand,
             this.gameView.board,
@@ -444,7 +485,7 @@ export class MockServer implements GameClient {
           this.simulateError('MUST_PLAY', 'Cannot pass right now', 'pass');
           return;
         }
-        const nextSeat = (((this.mySeat + 1) % this.room.players.length) as Seat);
+        const nextSeat = ((this.mySeat + 1) % this.room.players.length) as Seat;
         this.seq += 1;
         this.gameView = {
           ...this.gameView,
@@ -483,6 +524,7 @@ export class MockServer implements GameClient {
             turnSeat: this.mySeat,
             aids: this.room.config.aids,
             scores: this.gameView.scores,
+            targetPoints: this.gameView.targetPoints,
           }),
           round: this.gameView.round + 1,
         };
@@ -604,9 +646,44 @@ export class MockServer implements GameClient {
     });
   }
 
+  /** Loads the 4-arm bucho fixture onto the active mock game state and emits `game`. */
+  simulateBuchoFourArms(): void {
+    this.seq += 1;
+    this.room = { ...this.room, status: 'playing' };
+    this.gameView = createBuchoFourArmsViewFixture({
+      seq: this.seq,
+      mySeat: this.mySeat,
+      turnSeat: this.mySeat,
+      aids: this.room.config.aids,
+    });
+    this.emitRoom();
+    this.emitGame();
+  }
+
+  /** Emits bonus events (`pass`, `all-others-pass`, `win-with-double`) and round-over with `bonusTotals`. */
+  simulateBonusRoundEnd(): void {
+    this.seq += 1;
+    this.room = { ...this.room, status: 'playing' };
+    this.gameView = createBonusRoundEndViewFixture(this.seq);
+    const bonusEvents = createBonusEventsFixture();
+    this.emitMessage({
+      v: PROTOCOL_VERSION,
+      t: 'event',
+      seq: this.seq,
+      events: [
+        ...bonusEvents,
+        ...(this.gameView.lastResult
+          ? [{ type: 'round-ended' as const, result: this.gameView.lastResult }]
+          : []),
+      ],
+    });
+    this.emitGame();
+  }
+
   /** Forces a `round-over` snapshot (`domino`, `blocked`, or `blocked-tie`). */
   simulateRoundEnd(kind: 'domino' | 'blocked' | 'blocked-tie'): void {
     this.seq += 1;
+    this.room = { ...this.room, status: 'playing' };
     this.gameView = createRoundEndViewFixture(kind, this.seq);
     if (this.gameView.lastResult) {
       this.emitMessage({
@@ -639,6 +716,25 @@ export class MockServer implements GameClient {
       ],
     });
     this.emitGame();
+  }
+
+  /** Convenience helper to trigger any mandatory GW1 fixture scenario by name. */
+  loadScenario(scenario: MockScenarioName): void {
+    switch (scenario) {
+      case 'bucho-4-arms':
+        this.simulateBuchoFourArms();
+        break;
+      case 'bonus':
+        this.simulateBonusRoundEnd();
+        break;
+      case 'blocked':
+        this.simulateRoundEnd('blocked');
+        break;
+      case 'abandoned':
+        this.simulatePresence(1, false, Date.now() + 30_000);
+        this.simulateGameEnd('abandoned');
+        break;
+    }
   }
 
   /** Updates active aids live and re-emits `game` snapshot if a match is running. */

@@ -28,4 +28,28 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   },
+  {
+    files: ['apps/web/**/*'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@domino/rules',
+              message:
+                'apps/web must not import @domino/rules. Import protocol types and piece helpers from @domino/protocol instead.',
+            },
+          ],
+          patterns: [
+            {
+              group: ['@domino/rules/*'],
+              message:
+                'apps/web must not import @domino/rules subpaths. Import from @domino/protocol instead.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

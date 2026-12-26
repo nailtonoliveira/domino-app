@@ -1,5 +1,5 @@
 import { CanvasTexture, LinearFilter, LinearMipmapLinearFilter, SRGBColorSpace } from 'three';
-import type { Pip } from '@domino/rules';
+import type { Pip } from '@domino/protocol';
 
 /** UV bounding rectangle inside the pips atlas (`[0, 1]` range). */
 export interface AtlasCellUv {

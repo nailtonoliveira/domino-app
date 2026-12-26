@@ -1,4 +1,4 @@
-import type { PlayerView, Seat } from '@domino/rules';
+import type { PlayerView, Seat } from '@domino/protocol';
 import type { JSX } from 'preact';
 import { useEffect, useId, useState } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
@@ -98,10 +98,10 @@ export function GameHud({
   const turnName =
     game.turnSeat !== null ? resolveSeatName(game.turnSeat, room) : null;
 
-  const hasEndsAid = 'ends' in game.aids && game.aids.ends !== undefined;
-  const endsValue = game.aids.ends ?? null;
-  const endsSum = endsValue ? endsValue[0] + endsValue[1] : 0;
-  const isMultipleOfFive = endsValue !== null && endsSum > 0 && endsSum % 5 === 0;
+  const hasEndsAid = 'endsSum' in game.aids && game.aids.endsSum !== undefined;
+  const openEndValues = game.board.openEnds.map((end) => end.value);
+  const endsSum = game.aids.endsSum ?? 0;
+  const isMultipleOfFive = openEndValues.length > 0 && endsSum > 0 && endsSum % 5 === 0;
 
   const hasBoneyardAid =
     'boneyardCount' in game.aids && game.aids.boneyardCount !== undefined;
@@ -257,11 +257,9 @@ export function GameHud({
           {hasEndsAid ? (
             <div class="hud-aid-pill" data-aid="ends">
               <span class="hud-aid-label">{PT_BR.game.endsLabel}:</span>{' '}
-              {endsValue ? (
+              {openEndValues.length > 0 ? (
                 <>
-                  <strong>
-                    {endsValue[0]} | {endsValue[1]}
-                  </strong>{' '}
+                  <strong>{openEndValues.join(' | ')}</strong>{' '}
                   <span
                     class={`hud-ends-sum${
                       isMultipleOfFive ? ' hud-ends-sum--multi5' : ''

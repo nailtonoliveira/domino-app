@@ -1,5 +1,4 @@
 import { CHAT_MAX_LENGTH, PROTOCOL_VERSION, type ClientMessage } from '@domino/protocol';
-import { DEFAULT_GAME_CONFIG } from '@domino/rules';
 import { type ComponentChildren, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +49,7 @@ function createSpyClient(overrides?: Partial<GameClient>): {
       players: 1,
       maxPlayers: 4,
       status: 'lobby',
+      modeName: 'Cinco Pontos da Família',
     }),
     joinRoom: async (code) => ({
       roomCode: code,
@@ -249,7 +249,6 @@ describe('C4 — LobbyScreen', () => {
           { seat: 2, nickname: 'Bruno', connected: false, team: 0 },
         ],
         config: {
-          ...DEFAULT_GAME_CONFIG,
           teamMode: 'pairs',
         },
       }),
@@ -278,7 +277,14 @@ describe('C4 — LobbyScreen', () => {
     expect(sent).toContainEqual({
       v: PROTOCOL_VERSION,
       t: 'setConfig',
-      config: { targetPoints: 200 },
+      config: {
+        options: {
+          targetPoints: 200,
+          drawEnabled: false,
+          bucho: true,
+          bonusPass: true,
+        },
+      },
     });
 
     const drawSwitch = container.querySelector(
@@ -288,7 +294,14 @@ describe('C4 — LobbyScreen', () => {
     expect(sent).toContainEqual({
       v: PROTOCOL_VERSION,
       t: 'setConfig',
-      config: { drawEnabled: true, handSize: 5 },
+      config: {
+        options: {
+          targetPoints: 100,
+          drawEnabled: true,
+          bucho: true,
+          bonusPass: true,
+        },
+      },
     });
 
     // Host toggles an advantage aid
@@ -315,7 +328,6 @@ describe('C4 — LobbyScreen', () => {
     store.getState().setRoom(
       createLobbyRoomFixture({
         config: {
-          ...DEFAULT_GAME_CONFIG,
           teamMode: 'pairs',
         },
       }),

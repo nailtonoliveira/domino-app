@@ -6,7 +6,6 @@ export default defineConfig({
   plugins: [preact()],
   resolve: {
     alias: {
-      '@domino/rules': fileURLToPath(new URL('../../packages/rules/src/index.ts', import.meta.url)),
       '@domino/protocol': fileURLToPath(
         new URL('../../packages/protocol/src/index.ts', import.meta.url),
       ),

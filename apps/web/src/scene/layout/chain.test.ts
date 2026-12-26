@@ -1,10 +1,11 @@
-import { ALL_PIECES, emptyBoard, placePiece, type PieceId, type PlacedPiece } from '@domino/rules';
+import { ALL_PIECES, parsePiece, type PieceId } from '@domino/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   PIECE_LENGTH,
   PIECE_WIDTH,
   layoutChain,
   type ChainPieceTransform,
+  type PlacedPiece,
   type TableBounds,
 } from './chain.js';
 
@@ -48,37 +49,33 @@ function assertInsideTable(pieces: readonly ChainPieceTransform[], bounds: Table
 }
 
 function buildValidChain(targetCount: number): PlacedPiece[] {
-  let board = emptyBoard();
+  const chain: PlacedPiece[] = [{ pieceId: '6-6', flipped: false, side: 'start' }];
   const remaining = new Set<PieceId>(ALL_PIECES);
+  remaining.delete('6-6');
+  let leftEnd = 6;
+  let rightEnd = 6;
 
-  const first: PieceId = '6-6';
-  remaining.delete(first);
-  const startRes = placePiece(board, first, 'start');
-  if (!startRes.ok) {
-    throw new Error(startRes.error.message);
-  }
-  board = startRes.board;
-
-  while (board.chain.length < targetCount && remaining.size > 0) {
-    const ends = board.ends!;
+  while (chain.length < targetCount && remaining.size > 0) {
     let placedOne = false;
 
     for (const candidate of remaining) {
-      const [a, b] = candidate.split('-').map(Number) as [number, number];
-      // Alternate ends so both arms grow realistically.
-      const preferRight = board.chain.length % 2 === 1;
+      const [a, b] = parsePiece(candidate);
+      const preferRight = chain.length % 2 === 1;
       const sides: Array<'left' | 'right'> = preferRight ? ['right', 'left'] : ['left', 'right'];
 
       for (const side of sides) {
-        const targetPip = side === 'left' ? ends[0] : ends[1];
+        const targetPip = side === 'left' ? leftEnd : rightEnd;
         if (a === targetPip || b === targetPip) {
-          const res = placePiece(board, candidate, side);
-          if (res.ok) {
-            board = res.board;
-            remaining.delete(candidate);
-            placedOne = true;
-            break;
+          if (side === 'left') {
+            chain.unshift({ pieceId: candidate, flipped: a === targetPip && a !== b, side: 'left' });
+            leftEnd = a === targetPip ? b : a;
+          } else {
+            chain.push({ pieceId: candidate, flipped: b === targetPip && a !== b, side: 'right' });
+            rightEnd = a === targetPip ? b : a;
           }
+          remaining.delete(candidate);
+          placedOne = true;
+          break;
         }
       }
       if (placedOne) {
@@ -91,7 +88,7 @@ function buildValidChain(targetCount: number): PlacedPiece[] {
     }
   }
 
-  return board.chain;
+  return chain;
 }
 
 describe('layoutChain', () => {

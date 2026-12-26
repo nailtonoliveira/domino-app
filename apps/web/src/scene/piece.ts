@@ -14,7 +14,7 @@ import {
   Shape,
   SRGBColorSpace,
 } from 'three';
-import { parsePiece, type PieceId, type Pip } from '@domino/rules';
+import { parsePiece, type PieceId, type Pip } from '@domino/protocol';
 import { createPipsAtlasTexture, getAtlasCellUv } from './assets/pipsAtlas.js';
 import type { QualityLevel } from './quality.js';
 

@@ -1,4 +1,4 @@
-import type { GameEvent, PieceId, PlayerView, Side } from '@domino/rules';
+import type { Arm, GameEvent, PieceId, PlayerView } from '@domino/protocol';
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { PT_BR, formatMessage } from '../../i18n/pt-BR';
@@ -9,7 +9,7 @@ export interface HandTrayProps {
   lastEvents: readonly GameEvent[];
   selectedPiece: PieceId | null;
   onSelectPiece: (pieceId: PieceId | null) => void;
-  onPlayPiece: (pieceId: PieceId, side: Side) => void;
+  onPlayPiece: (pieceId: PieceId, arm: Arm) => void;
   onDraw: () => void;
   onPass: () => void;
   disabled?: boolean;
@@ -55,24 +55,33 @@ export function HandTray({
 
   const playableMap =
     game.aids.playable !== undefined
-      ? new Map(game.aids.playable.map((entry) => [entry.pieceId, entry.sides]))
+      ? new Map(game.aids.playable.map((entry) => [entry.pieceId, entry.arms]))
       : null;
 
   const scoringMoves = game.aids.scoringMoves ?? [];
   const suggestedMove = game.aids.suggested;
+  const isEmptyBoard = game.board.center === null;
 
-  const selectedSides: Side[] | null = selectedPiece
-    ? game.board.chain.length === 0
+  const selectedArms: Arm[] | null = selectedPiece
+    ? isEmptyBoard
       ? ['left']
       : playableMap
         ? (playableMap.get(selectedPiece) ?? [])
-        : ['left', 'right']
+        : game.board.openEnds.length > 0
+          ? Array.from(
+              new Set(
+                game.board.openEnds
+                  .filter((end) => !game.board.lockedArms.includes(end.arm))
+                  .map((end) => end.arm),
+              ),
+            )
+          : ['left', 'right']
     : null;
 
-  const getScoringFor = (pieceId: PieceId, side?: Side): number | null => {
+  const getScoringFor = (pieceId: PieceId, arm?: Arm): number | null => {
     if (!game.aids.scoringMoves) return null;
     const matches = scoringMoves.filter(
-      (m) => m.pieceId === pieceId && (side === undefined || m.side === side),
+      (m) => m.pieceId === pieceId && (arm === undefined || m.arm === arm),
     );
     if (matches.length === 0) return null;
     return Math.max(...matches.map((m) => m.points));
@@ -86,15 +95,15 @@ export function HandTray({
       return;
     }
 
-    if (game.board.chain.length === 0) {
+    if (isEmptyBoard) {
       onPlayPiece(pieceId, 'left');
       return;
     }
 
     if (playableMap) {
-      const sides = playableMap.get(pieceId) ?? [];
-      if (sides.length === 1 && sides[0]) {
-        onPlayPiece(pieceId, sides[0]);
+      const arms = playableMap.get(pieceId) ?? [];
+      if (arms.length === 1 && arms[0]) {
+        onPlayPiece(pieceId, arms[0]);
         return;
       }
     }
@@ -102,26 +111,37 @@ export function HandTray({
     onSelectPiece(null);
   };
 
-  const singlePlaySide: Side | null =
-    selectedPiece && selectedSides && selectedSides.length === 1
-      ? (selectedSides[0] ?? null)
+  const singlePlayArm: Arm | null =
+    selectedPiece && selectedArms && selectedArms.length === 1
+      ? (selectedArms[0] ?? null)
       : null;
 
-  const showTwoSideButtons =
+  const showMultiArmButtons =
     isMyTurn &&
     selectedPiece !== null &&
-    selectedSides !== null &&
-    selectedSides.length === 2;
+    selectedArms !== null &&
+    selectedArms.length >= 2;
 
   const showSingleConfirmButton =
     isMyTurn &&
     selectedPiece !== null &&
-    singlePlaySide !== null;
+    singlePlayArm !== null;
 
-  const leftScore = selectedPiece ? getScoringFor(selectedPiece, 'left') : null;
-  const rightScore = selectedPiece ? getScoringFor(selectedPiece, 'right') : null;
   const singleScore =
-    selectedPiece && singlePlaySide ? getScoringFor(selectedPiece, singlePlaySide) : null;
+    selectedPiece && singlePlayArm ? getScoringFor(selectedPiece, singlePlayArm) : null;
+
+  const armLabelFor = (arm: Arm): { text: string; aria?: string } => {
+    switch (arm) {
+      case 'left':
+        return { text: PT_BR.game.playLeftAction, aria: PT_BR.game.playLeftAria };
+      case 'right':
+        return { text: PT_BR.game.playRightAction, aria: PT_BR.game.playRightAria };
+      case 'up':
+        return { text: '▲ Cima', aria: 'Jogar para cima' };
+      case 'down':
+        return { text: '▼ Baixo', aria: 'Jogar para baixo' };
+    }
+  };
 
   return (
     <section class="game-hand-tray no-select" aria-label={PT_BR.game.handTitle}>
@@ -131,64 +151,52 @@ export function HandTray({
         </div>
       ) : null}
 
-      {(showSingleConfirmButton || showTwoSideButtons || (isMyTurn && game.canDraw) || (isMyTurn && game.canPass)) ? (
+      {(showSingleConfirmButton || showMultiArmButtons || (isMyTurn && game.canDraw) || (isMyTurn && game.canPass)) ? (
         <div class="hand-actions-bar">
-          {showSingleConfirmButton && selectedPiece && singlePlaySide ? (
+          {showSingleConfirmButton && selectedPiece && singlePlayArm ? (
             <button
               type="button"
               class="app-btn app-btn--primary touch-target hand-action-btn"
-              onClick={() => onPlayPiece(selectedPiece, singlePlaySide)}
+              onClick={() => onPlayPiece(selectedPiece, singlePlayArm)}
             >
               <span>{PT_BR.game.playAction}</span>
               {singleScore !== null ? (
                 <span class="hand-btn-score-badge">+{singleScore}</span>
               ) : null}
               {suggestedMove?.pieceId === selectedPiece &&
-              suggestedMove.side === singlePlaySide ? (
+              suggestedMove.arm === singlePlayArm ? (
                 <span class="hand-btn-suggested-tag">★ {PT_BR.game.suggestedLabel}</span>
               ) : null}
             </button>
           ) : null}
 
-          {showTwoSideButtons && selectedPiece ? (
+          {showMultiArmButtons && selectedPiece && selectedArms ? (
             <>
-              <button
-                type="button"
-                class={`app-btn app-btn--primary touch-target hand-action-btn${
-                  suggestedMove?.pieceId === selectedPiece && suggestedMove.side === 'left'
-                    ? ' hand-action-btn--suggested'
-                    : ''
-                }`}
-                aria-label={PT_BR.game.playLeftAria}
-                onClick={() => onPlayPiece(selectedPiece, 'left')}
-              >
-                <span>{PT_BR.game.playLeftAction}</span>
-                {leftScore !== null ? (
-                  <span class="hand-btn-score-badge">+{leftScore}</span>
-                ) : null}
-                {suggestedMove?.pieceId === selectedPiece && suggestedMove.side === 'left' ? (
-                  <span class="hand-btn-suggested-tag">★</span>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                class={`app-btn app-btn--primary touch-target hand-action-btn${
-                  suggestedMove?.pieceId === selectedPiece && suggestedMove.side === 'right'
-                    ? ' hand-action-btn--suggested'
-                    : ''
-                }`}
-                aria-label={PT_BR.game.playRightAria}
-                onClick={() => onPlayPiece(selectedPiece, 'right')}
-              >
-                <span>{PT_BR.game.playRightAction}</span>
-                {rightScore !== null ? (
-                  <span class="hand-btn-score-badge">+{rightScore}</span>
-                ) : null}
-                {suggestedMove?.pieceId === selectedPiece && suggestedMove.side === 'right' ? (
-                  <span class="hand-btn-suggested-tag">★</span>
-                ) : null}
-              </button>
+              {selectedArms.map((arm) => {
+                const armScore = getScoringFor(selectedPiece, arm);
+                const isSuggestedArm =
+                  suggestedMove?.pieceId === selectedPiece && suggestedMove.arm === arm;
+                const { text, aria } = armLabelFor(arm);
+                return (
+                  <button
+                    key={arm}
+                    type="button"
+                    class={`app-btn app-btn--primary touch-target hand-action-btn${
+                      isSuggestedArm ? ' hand-action-btn--suggested' : ''
+                    }`}
+                    aria-label={aria}
+                    onClick={() => onPlayPiece(selectedPiece, arm)}
+                  >
+                    <span>{text}</span>
+                    {armScore !== null ? (
+                      <span class="hand-btn-score-badge">+{armScore}</span>
+                    ) : null}
+                    {isSuggestedArm ? (
+                      <span class="hand-btn-suggested-tag">★</span>
+                    ) : null}
+                  </button>
+                );
+              })}
             </>
           ) : null}
 

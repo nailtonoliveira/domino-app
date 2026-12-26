@@ -110,6 +110,7 @@ export function HomeScreen({
     try {
       const created = await client.createRoom({
         nickname: parsedNick.data,
+        modeId: 'cinco-pontos-familia',
         ...(password.length > 0 ? { password } : {}),
       });
       store.getState().setSession({

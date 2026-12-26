@@ -1,6 +1,12 @@
 import '../../styles/game.css';
-import { PROTOCOL_VERSION } from '@domino/protocol';
-import type { GameEvent, PieceId, PlayerView, Seat, Side } from '@domino/rules';
+import {
+  PROTOCOL_VERSION,
+  type Arm,
+  type GameEvent,
+  type PieceId,
+  type PlayerView,
+  type Seat,
+} from '@domino/protocol';
 import type { JSX } from 'preact';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
@@ -80,12 +86,12 @@ export function GameScreen({
 
   useWakeLock(true);
 
-  const handlePlayPiece = useCallback((pieceId: PieceId, side: Side): void => {
+  const handlePlayPiece = useCallback((pieceId: PieceId, arm: Arm): void => {
     clientRef.current.send({
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId,
-      side,
+      arm,
     });
     setSelectedPiece(null);
   }, []);
@@ -160,8 +166,8 @@ export function GameScreen({
         if (disposed || !canvasContainerRef.current) return;
         const instance = new mod.GameScene(canvasContainerRef.current, {
           onSelectPiece: (pieceId) => setSelectedPiece(pieceId),
-          onPlayPiece: (pieceId, side) => {
-            handlePlayPiece(pieceId, side);
+          onPlayPiece: (pieceId, arm) => {
+            handlePlayPiece(pieceId, arm);
           },
           onFps: (nextFps) => setFps(nextFps),
           onContextLost: (lost) => setContextLost(lost),

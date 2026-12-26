@@ -1,5 +1,4 @@
-import { PROTOCOL_VERSION, type ClientMessage } from '@domino/protocol';
-import type { GameEvent, PlayerView } from '@domino/rules';
+import { PROTOCOL_VERSION, type ClientMessage, type GameEvent, type PlayerView } from '@domino/protocol';
 import { type ComponentChildren, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +51,7 @@ function createSpyClient(): {
       players: 4,
       maxPlayers: 4,
       status: 'playing',
+      modeName: 'Cinco Pontos da Família',
     }),
     joinRoom: async (code) => ({
       roomCode: code,
@@ -144,9 +144,14 @@ describe('C10 — GameScreen HUD, Aids & HandTray', () => {
       },
     });
     // Force a multiple-of-5 ends sum and deterministic scoring/suggested aids to test all badges
-    fullView.aids.ends = [2, 3];
-    fullView.aids.scoringMoves = [{ pieceId: '2-5', side: 'left', points: 10 }];
-    fullView.aids.suggested = { pieceId: '2-5', side: 'left' };
+    fullView.board.openEnds = [
+      { arm: 'left', value: 2, double: false },
+      { arm: 'right', value: 3, double: false },
+    ];
+    fullView.board.endsSum = 5;
+    fullView.aids.endsSum = 5;
+    fullView.aids.scoringMoves = [{ pieceId: '2-5', arm: 'left', points: 10 }];
+    fullView.aids.suggested = { pieceId: '2-5', arm: 'left' };
 
     const store = setupPlayingStore(fullView);
     mount(<GameScreen client={client} store={store} />);
@@ -262,10 +267,10 @@ describe('C10 — GameScreen HUD, Aids & HandTray', () => {
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId: '0-3',
-      side: 'left',
+      arm: 'left',
     });
 
-    // Select '3-5' which has 2 legal sides
+    // Select '3-5' which has 2 legal arms
     const tile35 = container.querySelector('[data-piece-id="3-5"]') as HTMLButtonElement;
     clickElement(tile35);
     const leftBtn = container.querySelector(
@@ -282,7 +287,7 @@ describe('C10 — GameScreen HUD, Aids & HandTray', () => {
       v: PROTOCOL_VERSION,
       t: 'play',
       pieceId: '3-5',
-      side: 'right',
+      arm: 'right',
     });
 
     // Score toast on scored event

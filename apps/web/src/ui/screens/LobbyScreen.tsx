@@ -1,11 +1,9 @@
-import { PROTOCOL_VERSION, type PartialGameConfig } from '@domino/protocol';
 import {
+  PROTOCOL_VERSION,
   type AidsConfig,
   type Seat,
-  TARGET_POINTS_OPTIONS,
-  deriveHandSize,
-  validateConfig,
-} from '@domino/rules';
+  type SetRoomConfigPayload,
+} from '@domino/protocol';
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import type { StoreApi } from 'zustand/vanilla';
@@ -15,6 +13,7 @@ import type { GameClient } from '../../net/types';
 import { ChatPanel } from '../chat/ChatPanel';
 
 const SEATS: readonly Seat[] = [0, 1, 2, 3];
+const TARGET_POINTS_OPTIONS = [50, 100, 150, 200] as const;
 
 const COMFORT_AID_KEYS: readonly (keyof AidsConfig)[] = [
   'highlightPlayable',
@@ -112,7 +111,7 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
     showCopyFeedback(ok ? 'link' : 'error');
   };
 
-  const sendConfig = (partial: PartialGameConfig): void => {
+  const sendConfig = (partial: SetRoomConfigPayload): void => {
     if (!isHost) return;
     client.send({
       v: PROTOCOL_VERSION,
@@ -154,20 +153,16 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
     store.getState().resetSession();
   };
 
+  const targetPoints =
+    typeof config?.options.targetPoints === 'number' ? config.options.targetPoints : 100;
+  const drawEnabled = Boolean(config?.options.drawEnabled);
+
   let startDisabledReason: string | null = null;
   if (config) {
     if (players.length < 2) {
       startDisabledReason = PT_BR.lobby.startDisabledNotEnoughPlayers;
     } else if (config.teamMode === 'pairs' && players.length !== 4) {
       startDisabledReason = PT_BR.lobby.startDisabledPairsNeedFour;
-    } else {
-      const ruleErrors = validateConfig(config, players.length);
-      if (ruleErrors[0]) {
-        startDisabledReason =
-          ruleErrors[0].code === 'PAIRS_REQUIRES_4_PLAYERS'
-            ? PT_BR.lobby.startDisabledPairsNeedFour
-            : PT_BR.errors[ruleErrors[0].code];
-      }
     }
   }
 
@@ -369,8 +364,12 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                         key={pts}
                         type="button"
                         class="config-pill touch-target"
-                        aria-pressed={config.targetPoints === pts}
-                        onClick={() => sendConfig({ targetPoints: pts })}
+                        aria-pressed={targetPoints === pts}
+                        onClick={() =>
+                          sendConfig({
+                            options: { ...config.options, targetPoints: pts },
+                          })
+                        }
                       >
                         {formatMessage(PT_BR.lobby.pointsSuffix, { points: pts })}
                       </button>
@@ -410,24 +409,23 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                     <div>
                       <div class="config-group-label">{PT_BR.lobby.drawEnabledLabel}</div>
                       <div class="ui-subtitle">
-                        {config.drawEnabled ? PT_BR.lobby.drawEnabledOn : PT_BR.lobby.drawEnabledOff}
+                        {drawEnabled ? PT_BR.lobby.drawEnabledOn : PT_BR.lobby.drawEnabledOff}
                       </div>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       class="ui-switch touch-target"
-                      aria-checked={config.drawEnabled}
+                      aria-checked={drawEnabled}
                       aria-label={PT_BR.lobby.drawEnabledLabel}
                       onClick={() => {
-                        const nextDraw = !config.drawEnabled;
+                        const nextDraw = !drawEnabled;
                         sendConfig({
-                          drawEnabled: nextDraw,
-                          handSize: deriveHandSize(nextDraw),
+                          options: { ...config.options, drawEnabled: nextDraw },
                         });
                       }}
                     >
-                      {config.drawEnabled ? PT_BR.lobby.aidOn : PT_BR.lobby.aidOff}
+                      {drawEnabled ? PT_BR.lobby.aidOn : PT_BR.lobby.aidOff}
                     </button>
                   </div>
                 </div>
@@ -510,7 +508,7 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                   <div class="config-switch-row">
                     <dt class="config-group-label">{PT_BR.lobby.targetPointsLabel}</dt>
                     <dd style={{ margin: 0, fontWeight: 600 }}>
-                      {formatMessage(PT_BR.lobby.pointsSuffix, { points: config.targetPoints })}
+                      {formatMessage(PT_BR.lobby.pointsSuffix, { points: targetPoints })}
                     </dd>
                   </div>
                   <div class="config-switch-row">
@@ -524,7 +522,7 @@ export function LobbyScreen({ client, store = appStore }: LobbyScreenProps): JSX
                   <div class="config-switch-row">
                     <dt class="config-group-label">{PT_BR.lobby.drawEnabledLabel}</dt>
                     <dd style={{ margin: 0, fontWeight: 600 }}>
-                      {config.drawEnabled ? PT_BR.lobby.drawEnabledOn : PT_BR.lobby.drawEnabledOff}
+                      {drawEnabled ? PT_BR.lobby.drawEnabledOn : PT_BR.lobby.drawEnabledOff}
                     </dd>
                   </div>
                 </dl>

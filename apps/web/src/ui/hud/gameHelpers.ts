@@ -1,4 +1,4 @@
-import type { Score, Seat } from '@domino/rules';
+import type { Score, Seat } from '@domino/protocol';
 import { PT_BR } from '../../i18n/pt-BR';
 import type { RoomSnapshot } from '../../net/types';
 
