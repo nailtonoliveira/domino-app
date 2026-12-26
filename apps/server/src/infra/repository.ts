@@ -1,5 +1,5 @@
 import type { ModeId, RoomCode, RoomOptionValues, RoomStatus } from '@domino/protocol';
-import type { GameConfig, GameState, Seat } from '@domino/rules';
+import type { GameConfig, GameState, GameStateV2, Seat } from '@domino/rules';
 
 /** Persisted room metadata and configuration. */
 export interface RoomRecord {
@@ -27,10 +27,13 @@ export interface PlayerRecord {
   lastSeenAt: number;
 }
 
+/** Authoritative game state persisted in snapshots (v2 current, v1 legacy rejected on restore). */
+export type StoredGameState = GameStateV2 | GameState;
+
 /** Persisted authoritative game snapshot for a room. */
 export interface GameSnapshotRecord {
   roomCode: RoomCode;
-  state: GameState;
+  state: StoredGameState;
   updatedAt: number;
 }
 
@@ -111,7 +114,7 @@ export interface Repository {
   updatePlayerByTokenHash(tokenHash: string, patch: UpdatePlayerPatch): Promise<PlayerRecord | null>;
   removePlayerByTokenHash(tokenHash: string): Promise<boolean>;
 
-  saveGameSnapshot(roomCode: RoomCode, state: GameState, updatedAt: number): Promise<void>;
+  saveGameSnapshot(roomCode: RoomCode, state: StoredGameState, updatedAt: number): Promise<void>;
   getGameSnapshot(roomCode: RoomCode): Promise<GameSnapshotRecord | null>;
   deleteGameSnapshot(roomCode: RoomCode): Promise<boolean>;
 

@@ -436,7 +436,35 @@ export function registerWsGateway(app: FastifyInstance, options: WsGatewayOption
           return;
         }
 
-        const parsed = parseClientMessage(rawText);
+        let decoded: unknown;
+        try {
+          decoded = JSON.parse(rawText) as unknown;
+        } catch {
+          sendError(socket, WS_ERROR_CODES.INVALID_MESSAGE, 'Invalid JSON payload');
+          return;
+        }
+
+        if (
+          typeof decoded === 'object' &&
+          decoded !== null &&
+          !Array.isArray(decoded) &&
+          Object.prototype.hasOwnProperty.call(decoded, 'v')
+        ) {
+          const candidate = decoded as { v?: unknown; t?: unknown };
+          if (candidate.v !== PROTOCOL_VERSION) {
+            const ref =
+              typeof candidate.t === 'string' && candidate.t.length > 0 ? candidate.t : undefined;
+            sendError(
+              socket,
+              WS_ERROR_CODES.UNSUPPORTED_VERSION,
+              `Unsupported protocol version: expected ${PROTOCOL_VERSION}`,
+              ref,
+            );
+            return;
+          }
+        }
+
+        const parsed = parseClientMessage(decoded);
         if (!parsed.ok) {
           sendError(socket, parsed.error.code, parsed.error.message);
           return;

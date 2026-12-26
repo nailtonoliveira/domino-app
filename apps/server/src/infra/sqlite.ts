@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLRow, type StatementSync } from 'node:sqlite';
 import type { ModeId, RoomCode, RoomOptionValues, RoomStatus } from '@domino/protocol';
-import type { GameConfig, GameState, Seat } from '@domino/rules';
+import type { GameConfig, Seat } from '@domino/rules';
 import { RoomCodeExistsError } from './memory.js';
 import type {
   AddPlayerAtomicResult,
@@ -13,6 +13,7 @@ import type {
   PlayerRecord,
   Repository,
   RoomRecord,
+  StoredGameState,
   UpdatePlayerPatch,
   UpdateRoomPatch,
 } from './repository.js';
@@ -200,7 +201,7 @@ function toPlayerRecord(row: SQLRow): PlayerRecord {
 function toGameSnapshotRecord(row: SQLRow): GameSnapshotRecord {
   return {
     roomCode: String(row.room_code) as RoomCode,
-    state: JSON.parse(String(row.state_json)) as GameState,
+    state: JSON.parse(String(row.state_json)) as StoredGameState,
     updatedAt: Number(row.updated_at),
   };
 }
@@ -576,7 +577,11 @@ export class SqliteRepository implements Repository {
     return Number(result.changes) > 0;
   }
 
-  async saveGameSnapshot(roomCode: RoomCode, state: GameState, updatedAt: number): Promise<void> {
+  async saveGameSnapshot(
+    roomCode: RoomCode,
+    state: StoredGameState,
+    updatedAt: number,
+  ): Promise<void> {
     this.upsertSnapshotStmt.run(roomCode, JSON.stringify(state), updatedAt);
   }
 

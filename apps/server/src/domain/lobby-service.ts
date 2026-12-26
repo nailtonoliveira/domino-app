@@ -15,12 +15,12 @@ import type { Scheduler, TimerHandle } from '../infra/scheduler.js';
 import type { ConnectionRegistry } from '../ws/connection-registry.js';
 import { WsActionError, type AuthenticatedContext } from '../ws/gateway.js';
 import {
-  buildEffectiveRulesSummary,
   buildRoomSnapshot,
   closeConnectionCleanly,
   deriveLegacyGameConfig,
   extractDefaultOptions,
   findActivePublishedMode,
+  loadRoomModeContext,
   mergeRoomOptions,
   pickNextHost,
   validateRoomStartRules,
@@ -89,7 +89,7 @@ export class LobbyService {
     }
     const [players, modeContext] = await Promise.all([
       this.repo.getPlayersByRoom(roomCode),
-      this.loadRoomModeContext(room),
+      loadRoomModeContext(this.modeRepository, room),
     ]);
     const snapshot = this.toRoomSnapshot(room, players, modeContext);
     return this.connections.broadcast(roomCode, snapshot);
@@ -397,29 +397,6 @@ export class LobbyService {
 
     await this.broadcastRoom(ctx.roomCode);
     await this.onStartGame?.(updatedRoom ?? room, players);
-  }
-
-  private async loadRoomModeContext(room: RoomRecord): Promise<RoomSnapshotModeContext | undefined> {
-    if (!room.modeId || room.modeVersion === null) {
-      return undefined;
-    }
-
-    const [version, mode] = await Promise.all([
-      this.modeRepository.getPublishedVersion(room.modeId, room.modeVersion),
-      this.modeRepository.getMode(room.modeId),
-    ]);
-    if (!version || version.status !== 'published') {
-      return undefined;
-    }
-
-    const applied = applyOptions(version.ruleSet, room.options ?? {});
-    const effectiveRuleSet = applied.ok ? applied.ruleSet : version.ruleSet;
-
-    return {
-      modeName: mode?.name ?? version.ruleSet.display.name ?? room.modeId,
-      optionsSchema: version.optionsSchema,
-      rulesSummary: buildEffectiveRulesSummary(version.rulesSummary, effectiveRuleSet),
-    };
   }
 
   /** Cancels all pending lobby timers for `roomCode`. */

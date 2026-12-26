@@ -174,7 +174,7 @@ describe('B8 ChatService', () => {
       method: 'POST',
       url: '/api/rooms',
       remoteAddress: '10.0.0.1',
-      payload: { nickname: 'Alice' },
+      payload: { nickname: 'Alice', modeId: 'cinco-pontos-mvp' },
     });
     const host = CreateRoomResponseSchema.parse(createRes.json());
 
@@ -252,10 +252,14 @@ describe('B8 ChatService', () => {
     } satisfies AuthenticatedContext;
 
     await expect(
-      chatService.handleChat(fakeCtx, { v: 1, t: 'chat', text: 'b'.repeat(281) }),
+      chatService.handleChat(fakeCtx, { v: PROTOCOL_VERSION, t: 'chat', text: 'b'.repeat(281) }),
     ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
     await expect(
-      chatService.handleChat(fakeCtx, { v: 1, t: 'chat', text: '   \u0001\u0002   ' }),
+      chatService.handleChat(fakeCtx, {
+        v: PROTOCOL_VERSION,
+        t: 'chat',
+        text: '   \u0001\u0002   ',
+      }),
     ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
   });
 
