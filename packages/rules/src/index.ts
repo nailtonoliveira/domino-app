@@ -89,6 +89,17 @@ export {
   type StateTransitionV2,
 } from './game-v2.js';
 export { projectView } from './view.js';
+export {
+  computeAidsV2,
+  computeRemainingByNumberV2,
+  projectViewV2,
+  suggestBestMoveV2,
+  type PlayablePieceV2,
+  type PlayerViewAidsV2,
+  type PlayerViewV2,
+  type ScoringMoveV2,
+  type SuggestedMoveV2,
+} from './view-v2.js';
 export { suggestBestMove } from './suggest.js';
 export * from './ruleset/limits.js';
 export {
