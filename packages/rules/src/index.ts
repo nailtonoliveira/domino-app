@@ -121,3 +121,4 @@ export {
   getPresetRuleSet,
   type PresetModeId,
 } from './ruleset/presets.js';
+export { describeRuleSet } from './ruleset/describe.js';
