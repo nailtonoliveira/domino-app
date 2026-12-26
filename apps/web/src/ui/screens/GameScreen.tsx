@@ -66,6 +66,8 @@ export function GameScreen({
   const [qualityMode, setQualityMode] = useState<QualityMode>('auto');
   const [qualityLevel, setQualityLevel] = useState<QualityLevel>('medium');
 
+  const hasGame = game !== null;
+
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GameSceneHandle | null>(null);
   const selectedPieceRef = useRef<PieceId | null>(null);
@@ -145,8 +147,9 @@ export function GameScreen({
     sceneRef.current?.zoomBy(2.5);
   }, []);
 
-  // Lazy-load 3D GameScene; gracefully skipped in headless/jsdom environments.
+  // Lazy-load 3D GameScene once the canvas container is mounted (i.e. when `hasGame` becomes true).
   useEffect(() => {
+    if (!hasGame) return;
     let disposed = false;
     const container = canvasContainerRef.current;
     if (!container) return;
@@ -181,7 +184,7 @@ export function GameScreen({
       sceneRef.current?.dispose();
       sceneRef.current = null;
     };
-  }, [handlePlayPiece, store]);
+  }, [hasGame, handlePlayPiece, store]);
 
   // Clear stale piece selection when turn/hand/phase changes.
   useEffect(() => {
